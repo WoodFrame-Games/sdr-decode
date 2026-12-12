@@ -40,6 +40,8 @@ const DECODERS = {
 
 const current = () => DECODERS[decoderSel.value] || DECODERS.cw;
 
+let lastDecode = null;
+
 /* ---------- WAV input ---------- */
 
 async function handleFile(file) {
@@ -49,6 +51,7 @@ async function handleFile(file) {
     const buf = await file.arrayBuffer();
     const { fs, samples } = CW.parseWav(buf);
     const res = current().run(samples, fs);
+    lastDecode = { text: res.text, meta: res.meta, decoder: current().name };
     out.textContent = res.text || '(ничего не распознано)';
     decMeta.textContent = file.name + ' · ' + res.meta;
   } catch (e) {
@@ -140,6 +143,7 @@ async function startLive() {
     liveProc = liveCtx.createScriptProcessor(4096, 1, 1);
     liveDecoder = makeLive(liveCtx.sampleRate, (s, fs) => current().run(s, fs), (text) => {
       out.textContent = text;
+      lastDecode = { text, meta: 'LIVE · ' + current().name, decoder: current().name };
     });
     liveProc.onaudioprocess = (e) => liveDecoder.feed(e.inputBuffer.getChannelData(0));
     liveSrc.connect(liveProc);
@@ -192,4 +196,207 @@ pipToggle.addEventListener('click', () => {
   const hidden = pipBody.hidden;
   pipBody.hidden = !hidden;
   pipToggle.textContent = hidden ? '−' : '+';
+});
+
+/* ---------- AI observer ---------- */
+
+const aiBtn = document.getElementById('aiBtn');
+const aiOut = document.getElementById('aiOut');
+const aiEndpoint = document.getElementById('aiEndpoint');
+const aiModel = document.getElementById('aiModel');
+const obsStart = document.getElementById('obsStart');
+const obsEnd = document.getElementById('obsEnd');
+const obsStep = document.getElementById('obsStep');
+const obsDwell = document.getElementById('obsDwell');
+const obsStartBtn = document.getElementById('obsStartBtn');
+const obsStopBtn = document.getElementById('obsStopBtn');
+const obsSaveBtn = document.getElementById('obsSaveBtn');
+const obsLog = document.getElementById('obsLog');
+
+const AI_ENDPOINT_DEFAULT = 'http://127.0.0.1:8080/v1/chat/completions';
+const AI_MODEL_DEFAULT = 'qwen3-4b';
+const AI_SYSTEM = 'Ты радионаблюдатель-эксперт по КВ-связи. Тебе дают результат автоматической ' +
+  'расшифровки записи и параметры сигнала. Объясни коротко (3–6 строк), что это могло быть и что ' +
+  'проверить дальше. Не выдумывай позывные, частоты и факты, которых нет в данных. Отвечай по-русски, без воды.';
+
+/* let the receiver accept tuning commands from this page */
+document.getElementById('sdr').src = 'http://websdr.ewi.utwente.nl:8901/?messageorigin=' +
+  (location.protocol === 'file:' ? 'null' : location.origin);
+
+aiEndpoint.value = localStorage.getItem('ai.endpoint') || AI_ENDPOINT_DEFAULT;
+aiModel.value = localStorage.getItem('ai.model') || AI_MODEL_DEFAULT;
+
+aiBtn.addEventListener('click', askAi);
+
+async function askModel(user) {
+  const endpoint = aiEndpoint.value.trim();
+  const model = aiModel.value.trim();
+  localStorage.setItem('ai.endpoint', endpoint);
+  localStorage.setItem('ai.model', model);
+
+  const system = AI_SYSTEM + (/qwen3/i.test(model) ? ' /no_think' : '');
+
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), 180000);
+  try {
+    const res = await fetch(endpoint, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      signal: ctrl.signal,
+      body: JSON.stringify({
+        model,
+        temperature: 0.2,
+        max_tokens: 512,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: user },
+        ],
+      }),
+    });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 200));
+    const data = await res.json();
+    if (data.choices && data.choices[0] && data.choices[0].message) {
+      const m = data.choices[0].message;
+      return (m.content && m.content.trim()) || (m.reasoning_content || '').trim() || '(пустой ответ)';
+    }
+    return JSON.stringify(data).slice(0, 500);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function aiError(e) {
+  const cors = e.name === 'TypeError' || /fetch/i.test(e.message);
+  return 'AI: ' + (e.name === 'AbortError' ? 'таймаут' : e.message) +
+    (cors ? '\n\nПохоже на CORS: с file:// origin = null. Открой страницу с localhost или разреши origin на сервере модели.' : '');
+}
+
+async function askAi() {
+  if (!lastDecode) {
+    aiOut.hidden = false;
+    aiOut.textContent = 'сначала декодируй сигнал (WAV или LIVE)';
+    return;
+  }
+  aiBtn.disabled = true;
+  aiOut.hidden = false;
+  aiOut.textContent = 'думаю…';
+
+  const user = 'Декодер: ' + lastDecode.decoder + '\nПараметры: ' + lastDecode.meta +
+    '\nТекст:\n' + String(lastDecode.text).slice(0, 4000);
+  try {
+    aiOut.textContent = await askModel(user);
+  } catch (e) {
+    aiOut.textContent = aiError(e);
+  } finally {
+    aiBtn.disabled = false;
+  }
+}
+
+/* ---------- frequency scan ---------- */
+
+let obsRunning = false;
+let obsTimer = null;
+let obsFreq = 0;
+let obsEndKHz = 0;
+let obsStepKHz = 5;
+let obsDwellSec = 15;
+const obsLines = [];
+
+function obsLogLine(line) {
+  obsLines.push(line);
+  obsLog.hidden = false;
+  obsLog.textContent = obsLines.join('\n');
+  obsLog.scrollTop = obsLog.scrollHeight;
+}
+
+function obsTune(f) {
+  try {
+    document.getElementById('sdr').contentWindow.postMessage('tune ' + Number(f).toFixed(2), '*');
+  } catch (e) { /* frame gone */ }
+}
+
+function obsStop(msg) {
+  obsRunning = false;
+  clearTimeout(obsTimer);
+  obsStartBtn.hidden = false;
+  obsStopBtn.hidden = true;
+  if (obsLines.length) obsSaveBtn.hidden = false;
+  if (msg) obsLogLine('# ' + msg);
+}
+
+async function obsNext() {
+  if (!obsRunning) return;
+  if (obsFreq > obsEndKHz + 1e-9) {
+    obsStop('скан завершён');
+    return;
+  }
+
+  const f = obsFreq;
+  obsTune(f);
+  obsLogLine('--- ' + f.toFixed(1) + ' kHz ---');
+  const from = lastDecode ? lastDecode.text.length : 0;
+
+  obsTimer = setTimeout(async () => {
+    if (!obsRunning) return;
+    const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
+
+    if (heard) {
+      obsLogLine('услышано: ' + heard.slice(-600));
+      try {
+        const ans = await askModel('Частота ' + f.toFixed(2) + ' кГц, USB. Декодер ' + current().name +
+          ' за ' + obsDwellSec + ' секунд услышал:\n' + heard.slice(-2000) +
+          '\n\nПроанализируй коротко: что это могло быть и что проверить?');
+        obsLogLine('AI: ' + ans);
+      } catch (e) {
+        obsLogLine(aiError(e));
+        obsStop('остановлено: ошибка AI');
+        return;
+      }
+    } else {
+      obsLogLine('тишина');
+    }
+
+    obsFreq += obsStepKHz;
+    obsNext();
+  }, obsDwellSec * 1000);
+}
+
+async function obsStartScan() {
+  const start = parseFloat(obsStart.value);
+  const end = parseFloat(obsEnd.value);
+  const step = parseFloat(obsStep.value);
+  const dwell = parseFloat(obsDwell.value);
+
+  if (![start, end, step, dwell].every(Number.isFinite) || step <= 0 || dwell < 3 || end < start) {
+    obsLogLine('проверь параметры скана');
+    return;
+  }
+  if (!liveDecoder) {
+    await startLive();
+    if (!liveDecoder) {
+      obsLogLine('нужен LIVE-захват: разреши «поделиться звуком вкладки»');
+      return;
+    }
+  }
+
+  obsFreq = start;
+  obsEndKHz = end;
+  obsStepKHz = step;
+  obsDwellSec = dwell;
+  obsRunning = true;
+  obsStartBtn.hidden = true;
+  obsStopBtn.hidden = false;
+  obsLogLine('# скан ' + start + '–' + end + ' кГц, шаг ' + step + ', ' + dwell + ' с, модель ' + aiModel.value);
+  obsNext();
+}
+
+obsStartBtn.addEventListener('click', obsStartScan);
+obsStopBtn.addEventListener('click', () => obsStop('остановлено'));
+obsSaveBtn.addEventListener('click', () => {
+  const blob = new Blob([obsLines.join('\n')], { type: 'text/plain' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'observer-log.txt';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });

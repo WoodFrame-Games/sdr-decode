@@ -35,6 +35,23 @@
         <button class="btn" id="clearBtn">CLEAR</button>
       </div>
       <pre id="out" class="dec-out"></pre>
+      <div class="dec-row ai-row">
+        <button class="btn" id="aiBtn">ASK AI</button>
+        <input id="aiEndpoint" class="field" type="text" spellcheck="false" aria-label="AI endpoint">
+        <input id="aiModel" class="field short" type="text" spellcheck="false" aria-label="AI model">
+      </div>
+      <pre id="aiOut" class="dec-out ai-out" hidden></pre>
+      <div class="dec-row obs-row">
+        <span class="obs-label">SCAN</span>
+        <input id="obsStart" class="field tiny" type="text" value="29000" aria-label="От, кГц">
+        <input id="obsEnd" class="field tiny" type="text" value="29150" aria-label="До, кГц">
+        <input id="obsStep" class="field tiny" type="text" value="5" aria-label="Шаг, кГц">
+        <input id="obsDwell" class="field tiny" type="text" value="15" aria-label="Пауза, с">
+        <button class="btn" id="obsStartBtn">SCAN</button>
+        <button class="btn" id="obsStopBtn" hidden>STOP</button>
+        <button class="btn" id="obsSaveBtn" hidden>SAVE LOG</button>
+      </div>
+      <pre id="obsLog" class="dec-out obs-log" hidden></pre>
     </div>
   </section>
 

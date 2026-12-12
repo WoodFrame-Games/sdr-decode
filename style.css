@@ -165,6 +165,47 @@ body {
   word-break: break-word;
 }
 
+/* ---------- AI ---------- */
+
+.field {
+  flex: 1 1 190px;
+  min-width: 130px;
+  padding: 6px 8px;
+  border-radius: 3px;
+  border: 1px solid #3a2c1c;
+  background: #120d08;
+  color: #cbb58c;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  outline: none;
+}
+.field:focus { border-color: #b8934f; }
+.field.short { flex: 0 1 150px; min-width: 100px; }
+.field.tiny { flex: 0 1 64px; min-width: 52px; text-align: center; }
+
+.ai-out {
+  min-height: 0;
+  max-height: 30vh;
+  border-color: #5d4420;
+  color: #e8dcc6;
+}
+.ai-out[hidden] { display: none; }
+
+.obs-label {
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  letter-spacing: .2em;
+  color: var(--dim);
+}
+
+.obs-log {
+  min-height: 0;
+  max-height: 34vh;
+  border-color: #5d4420;
+  color: #d8c9a8;
+}
+.obs-log[hidden] { display: none; }
+
 /* ---------- receiver window ---------- */
 
 .pip {
