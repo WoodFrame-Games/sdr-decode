@@ -19,6 +19,7 @@ function rttyRun(samples, fs, baud) {
   const r = RTTY.decode(samples, fs, baud);
   return {
     text: r.text,
+    ratio: r.ratio,
     meta: baud + ' бод · центр ' + Math.round(r.center) + ' Гц · сдвиг ' +
       Math.round(r.shift) + ' Гц · ' + r.chars + ' симв.',
   };
@@ -52,6 +53,8 @@ sdrFrame.src = (RELAY_MODE ? '/sdr/' : 'http://websdr.ewi.utwente.nl:8901/') +
 
 let lastDecode = null;
 let liveSpectrum = null;
+let liveBuffer = null;
+let liveBufferFs = 0;
 
 /* ---------- WAV input ---------- */
 
@@ -142,6 +145,8 @@ function makeLive(fs, runFn, onText) {
 
   function run() {
     liveSpectrum = spectrumSummary(buf.subarray(0, len), fs);
+    liveBuffer = buf.slice(0, len);
+    liveBufferFs = fs;
     const res = runFn(buf.subarray(0, len), fs);
     if (!res.text) return;
     const merged = merge(committed, res.text);
@@ -431,6 +436,26 @@ async function agentListen() {
 
   const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
   agentHeard = meaningful(heard);
+
+  if (!agentHeard && liveBuffer && liveBufferFs) {
+    /* CW was just noise: try the RTTY decoders on the same audio */
+    for (const id of ['rtty50', 'rtty4545']) {
+      let r;
+      try {
+        r = DECODERS[id].run(liveBuffer, liveBufferFs);
+      } catch (e) {
+        continue;
+      }
+      const m = meaningful(r.text);
+      if (m && (r.ratio || 0) >= 0.9) {
+        agentHeard = m;
+        decoderSel.value = id;
+        obsLogLine('RTTY (' + DECODERS[id].name + '): ' + m.slice(-400));
+        break;
+      }
+    }
+  }
+
   if (agentHeard) {
     obsLogLine('услышано: ' + agentHeard.slice(-500));
     const extra = Math.min(45, agentDwellSec * 3);
