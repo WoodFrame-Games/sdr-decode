@@ -345,8 +345,7 @@ let agentStartKHz = 0;
 let agentEndKHz = 0;
 let agentDir = -1;
 let agentStepKHz = 10;
-let agentDwellSec = 15;
-let agentSteps = 0;
+let agentDwellSec = 5;
 let agentListenedAt = null;
 let agentHeard = '';
 const agentVisited = new Map();
@@ -425,13 +424,28 @@ function meaningful(text) {
 async function agentListen() {
   if (agentListenedAt === agentFreq) return;
   agentListenedAt = agentFreq;
+
   const from = lastDecode ? lastDecode.text.length : 0;
   obsLogLine('… слушаю ' + agentDwellSec + ' с');
   await sleepMs(agentDwellSec * 1000);
+
   const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
   agentHeard = meaningful(heard);
-  if (agentHeard) obsLogLine('услышано: ' + agentHeard.slice(-500));
-  else if (heard) obsLogLine('шум: ' + heard.slice(-200));
+  if (agentHeard) {
+    obsLogLine('услышано: ' + agentHeard.slice(-500));
+    const extra = Math.min(45, agentDwellSec * 3);
+    obsLogLine('… сигнал есть, слушаю ещё ' + extra + ' с');
+    const from2 = lastDecode ? lastDecode.text.length : 0;
+    await sleepMs(extra * 1000);
+    const more = lastDecode ? lastDecode.text.slice(from2).trim() : '';
+    if (more) {
+      obsLogLine('ещё: ' + more.slice(-400));
+      const merged = meaningful(agentHeard + ' ' + more);
+      if (merged) agentHeard = merged;
+    }
+  } else if (heard) {
+    obsLogLine('шум: ' + heard.slice(-200));
+  }
 }
 
 function agentGoTo(f) {
@@ -462,10 +476,6 @@ async function agentLoop() {
     const past = agentDir < 0 ? agentFreq < agentEndKHz - 1e-9 : agentFreq > agentEndKHz + 1e-9;
     if (past) {
       agentStop('дошли до границы');
-      return;
-    }
-    if (++agentSteps > 200) {
-      agentStop('лимит шагов');
       return;
     }
 
@@ -557,7 +567,6 @@ async function agentStart() {
   agentDir = end >= start ? 1 : -1;
   agentStepKHz = step;
   agentDwellSec = dwell;
-  agentSteps = 0;
   agentListenedAt = null;
   agentHeard = '';
   agentVisited.clear();
