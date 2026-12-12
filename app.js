@@ -335,7 +335,9 @@ async function askAi() {
 
 let agentRunning = false;
 let agentFreq = 0;
+let agentStartKHz = 0;
 let agentEndKHz = 0;
+let agentDir = -1;
 let agentStepKHz = 10;
 let agentDwellSec = 15;
 let agentSteps = 0;
@@ -386,7 +388,8 @@ function spectrumLine() {
 
 async function agentDecide(obs) {
   const user = [
-    'Ты автономный наблюдатель за КВ-диапазоном, обход идёт от 29000 к 10000 кГц.',
+    'Ты автономный наблюдатель за КВ-диапазоном, обход идёт от ' + agentStartKHz + ' к ' + agentEndKHz +
+      ' кГц (' + (agentDir > 0 ? 'вверх' : 'вниз') + ').',
     'На каждом шаге верни РОВНО один JSON-объект, без текста вокруг.',
     'Действия:',
     '  {"action":"tune","freq":29100}',
@@ -419,9 +422,9 @@ function agentGoTo(f) {
   let target = f;
   let guard = 0;
   while ((agentVisited.get(Math.round(target)) || 0) >= 1 && !agentHeard && guard++ < 100) {
-    target -= agentStepKHz;
+    target += agentDir * agentStepKHz;
   }
-  if (target < agentEndKHz) target = agentEndKHz;
+  target = Math.min(29000, Math.max(0, target));
   agentVisited.set(Math.round(target), (agentVisited.get(Math.round(target)) || 0) + 1);
   agentFreq = target;
   obsTune(target);
@@ -429,8 +432,9 @@ function agentGoTo(f) {
 
 async function agentLoop() {
   while (agentRunning) {
-    if (agentFreq < agentEndKHz - 1e-9) {
-      agentStop('дошли до нижней границы');
+    const past = agentDir < 0 ? agentFreq < agentEndKHz - 1e-9 : agentFreq > agentEndKHz + 1e-9;
+    if (past) {
+      agentStop('дошли до границы');
       return;
     }
     if (++agentSteps > 200) {
@@ -465,14 +469,14 @@ async function agentLoop() {
     obsLogLine('AI: ' + String(decision.raw || '').replace(/\s+/g, ' ').trim().slice(0, 260));
 
     if (!act || !act.action) {
-      agentGoTo(agentFreq - agentStepKHz);
+      agentGoTo(agentFreq + agentDir * agentStepKHz);
       continue;
     }
 
     switch (act.action) {
       case 'tune': {
         const f = Number(act.freq);
-        agentGoTo(Number.isFinite(f) ? f : agentFreq - agentStepKHz);
+        agentGoTo(Number.isFinite(f) ? f : agentFreq + agentDir * agentStepKHz);
         break;
       }
       case 'decoder': {
@@ -496,7 +500,7 @@ async function agentLoop() {
         agentStop('модель завершила обход');
         return;
       default:
-        agentGoTo(agentFreq - agentStepKHz);
+        agentGoTo(agentFreq + agentDir * agentStepKHz);
     }
   }
 }
@@ -507,8 +511,8 @@ async function agentStart() {
   const step = parseFloat(obsStep.value);
   const dwell = parseFloat(obsDwell.value);
 
-  if (![start, end, step, dwell].every(Number.isFinite) || step <= 0 || dwell < 3 || end >= start) {
-    obsLogLine('проверь параметры: от > до, шаг > 0, пауза >= 3');
+  if (![start, end, step, dwell].every(Number.isFinite) || step <= 0 || dwell < 3 || end === start) {
+    obsLogLine('проверь параметры: от и до различаются, шаг > 0, пауза >= 3');
     return;
   }
   if (!liveDecoder) {
@@ -520,7 +524,9 @@ async function agentStart() {
   }
 
   agentFreq = start;
+  agentStartKHz = start;
   agentEndKHz = end;
+  agentDir = end >= start ? 1 : -1;
   agentStepKHz = step;
   agentDwellSec = dwell;
   agentSteps = 0;
