@@ -4,6 +4,7 @@
 
 const decoderSel = document.getElementById('decoderSel');
 const alphabetSel = document.getElementById('alphabetSel');
+const sdrFrame = document.getElementById('sdr');
 const fileInput = document.getElementById('fileInput');
 const liveBtn = document.getElementById('liveBtn');
 const liveStop = document.getElementById('liveStop');
@@ -41,6 +42,13 @@ const DECODERS = {
 };
 
 const current = () => DECODERS[decoderSel.value] || DECODERS.cw;
+
+/* served by the relay? then the receiver page comes through /sdr/ and our
+   audio tap (tap.js) is injected into it. Otherwise embed the site directly. */
+const RELAY_MODE = location.protocol === 'http:' || location.protocol === 'https:';
+const PAGE_ORIGIN = location.protocol === 'file:' ? 'null' : location.origin;
+sdrFrame.src = (RELAY_MODE ? '/sdr/' : 'http://websdr.ewi.utwente.nl:8901/') +
+  '?messageorigin=' + PAGE_ORIGIN;
 
 let lastDecode = null;
 let liveSpectrum = null;
@@ -259,10 +267,6 @@ const AI_MODEL_DEFAULT = 'qwen3-4b';
 const AI_SYSTEM = 'Ты радионаблюдатель-эксперт по КВ-связи. Тебе дают результат автоматической ' +
   'расшифровки записи и параметры сигнала. Объясни коротко (3–6 строк), что это могло быть и что ' +
   'проверить дальше. Не выдумывай позывные, частоты и факты, которых нет в данных. Отвечай по-русски, без воды.';
-
-/* let the receiver accept tuning commands from this page */
-document.getElementById('sdr').src = 'http://websdr.ewi.utwente.nl:8901/?messageorigin=' +
-  (location.protocol === 'file:' ? 'null' : location.origin);
 
 aiEndpoint.value = localStorage.getItem('ai.endpoint') || AI_ENDPOINT_DEFAULT;
 aiModel.value = localStorage.getItem('ai.model') || AI_MODEL_DEFAULT;
@@ -574,4 +578,18 @@ obsSaveBtn.addEventListener('click', () => {
   a.download = 'observer-log.txt';
   a.click();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+});
+
+/* ---------- PCM tap from the relayed receiver ---------- */
+
+window.addEventListener('message', (e) => {
+  const d = e.data;
+  if (!d || d.type !== 'sdr-pcm' || !Array.isArray(d.samples)) return;
+  if (!liveDecoder) {
+    liveDecoder = makeLive(d.rate, (s, fs) => current().run(s, fs), (text) => {
+      out.textContent = text;
+      lastDecode = { text, meta: 'TAP · ' + current().name, decoder: current().name };
+    });
+  }
+  liveDecoder.feed(Float32Array.from(d.samples));
 });
