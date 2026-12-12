@@ -339,7 +339,12 @@ let agentEndKHz = 0;
 let agentStepKHz = 10;
 let agentDwellSec = 15;
 let agentSteps = 0;
+let agentListenedAt = null;
+let agentHeard = '';
+const agentVisited = new Map();
 const obsLines = [];
+
+const sleepMs = (ms) => new Promise((r) => setTimeout(r, ms));
 
 function obsLogLine(line) {
   obsLines.push(line);
@@ -391,11 +396,35 @@ async function agentDecide(obs) {
     '  {"action":"stop"}',
     'decoder: cw | rtty50 | rtty4545.',
     'Наблюдение: ' + JSON.stringify(obs),
+    'После каждого tune ты автоматически слушаешь частоту, не нужно просить wait только ради прослушивания.',
     'Если в спектре или тексте есть сигнал — попробуй подходящий декодер и увеличь паузу; если тишина — tune ниже на 5–25 кГц.',
-    'Не задерживайся на одной частоте больше двух шагов подряд.',
+    'Не возвращайся на частоты, где уже был, и не задерживайся на одной частоте больше двух шагов.',
   ].join('\n');
   const raw = await askModel(user);
   return { raw, action: parseAction(raw) };
+}
+
+async function agentListen() {
+  if (agentListenedAt === agentFreq) return;
+  agentListenedAt = agentFreq;
+  const from = lastDecode ? lastDecode.text.length : 0;
+  obsLogLine('… слушаю ' + agentDwellSec + ' с');
+  await sleepMs(agentDwellSec * 1000);
+  const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
+  agentHeard = heard;
+  if (heard) obsLogLine('услышано: ' + heard.slice(-500));
+}
+
+function agentGoTo(f) {
+  let target = f;
+  let guard = 0;
+  while ((agentVisited.get(Math.round(target)) || 0) >= 1 && !agentHeard && guard++ < 100) {
+    target -= agentStepKHz;
+  }
+  if (target < agentEndKHz) target = agentEndKHz;
+  agentVisited.set(Math.round(target), (agentVisited.get(Math.round(target)) || 0) + 1);
+  agentFreq = target;
+  obsTune(target);
 }
 
 async function agentLoop() {
@@ -409,12 +438,14 @@ async function agentLoop() {
       return;
     }
 
-    const from = lastDecode ? lastDecode.text.length : 0;
+    await agentListen();
+    if (!agentRunning) return;
+
     const obs = {
       freq_khz: Number(agentFreq.toFixed(1)),
       decoder: decoderSel.value,
       spectrum: liveSpectrum,
-      heard_tail: lastDecode ? lastDecode.text.slice(-300) : '',
+      heard_now: agentHeard.slice(-400),
       log_tail: obsLines.slice(-6),
     };
 
@@ -434,21 +465,14 @@ async function agentLoop() {
     obsLogLine('AI: ' + String(decision.raw || '').replace(/\s+/g, ' ').trim().slice(0, 260));
 
     if (!act || !act.action) {
-      agentFreq -= agentStepKHz;
-      obsTune(agentFreq);
+      agentGoTo(agentFreq - agentStepKHz);
       continue;
     }
 
     switch (act.action) {
       case 'tune': {
         const f = Number(act.freq);
-        if (Number.isFinite(f) && f >= agentEndKHz && f <= 29000) {
-          agentFreq = f;
-          obsTune(f);
-        } else {
-          agentFreq -= agentStepKHz;
-          obsTune(agentFreq);
-        }
+        agentGoTo(Number.isFinite(f) ? f : agentFreq - agentStepKHz);
         break;
       }
       case 'decoder': {
@@ -458,8 +482,9 @@ async function agentLoop() {
       }
       case 'wait': {
         const secs = Math.min(60, Math.max(5, Number(act.seconds) || agentDwellSec));
+        const from = lastDecode ? lastDecode.text.length : 0;
         obsLogLine('… жду ' + secs + ' с');
-        await new Promise((r) => setTimeout(r, secs * 1000));
+        await sleepMs(secs * 1000);
         const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
         if (heard) obsLogLine('услышано: ' + heard.slice(-500));
         break;
@@ -471,8 +496,7 @@ async function agentLoop() {
         agentStop('модель завершила обход');
         return;
       default:
-        agentFreq -= agentStepKHz;
-        obsTune(agentFreq);
+        agentGoTo(agentFreq - agentStepKHz);
     }
   }
 }
@@ -500,6 +524,9 @@ async function agentStart() {
   agentStepKHz = step;
   agentDwellSec = dwell;
   agentSteps = 0;
+  agentListenedAt = null;
+  agentHeard = '';
+  agentVisited.clear();
   agentRunning = true;
   obsStartBtn.hidden = true;
   obsStopBtn.hidden = false;
