@@ -3,6 +3,7 @@
 /* Decoder panel: WAV files or live tab audio -> text. */
 
 const decoderSel = document.getElementById('decoderSel');
+const alphabetSel = document.getElementById('alphabetSel');
 const fileInput = document.getElementById('fileInput');
 const liveBtn = document.getElementById('liveBtn');
 const liveStop = document.getElementById('liveStop');
@@ -26,11 +27,12 @@ const DECODERS = {
   cw: {
     name: 'CW',
     run: (samples, fs) => {
-      const r = CW.decode(samples, fs);
+      const r = CW.decode(samples, fs, undefined, alphabetSel.value);
       return {
         text: r.text,
         meta: 'тон ' + Math.round(r.tone) + ' Гц · точка ' + Math.round(r.unitMs) +
-          ' мс · ~' + Math.round(1200 / Math.max(1, r.unitMs)) + ' wpm',
+          ' мс · ~' + Math.round(1200 / Math.max(1, r.unitMs)) + ' wpm · ' +
+          (alphabetSel.value === 'ru' ? 'RU' : 'LAT'),
       };
     },
   },

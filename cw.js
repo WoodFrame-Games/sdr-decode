@@ -16,6 +16,15 @@
     '.--.-.': '@', '-...-': '=', '.-.-.': 'AR', '-...-.-': 'SK', '...-.-': 'VE',
   };
 
+  const MORSE_RU = {
+    '.-': 'А', '-...': 'Б', '.--': 'В', '--.': 'Г', '-..': 'Д', '.': 'Е',
+    '...-': 'Ж', '--..': 'З', '..': 'И', '.---': 'Й', '-.-': 'К', '.-..': 'Л',
+    '--': 'М', '-.': 'Н', '---': 'О', '.--.': 'П', '.-.': 'Р', '...': 'С',
+    '-': 'Т', '..-': 'У', '..-.': 'Ф', '....': 'Х', '-.-.': 'Ц', '---.': 'Ч',
+    '----': 'Ш', '--.-': 'Щ', '--.--': 'Ъ', '-.--': 'Ы', '-..-': 'Ь',
+    '..-..': 'Э', '..--': 'Ю', '.-.-': 'Я',
+  };
+
   function parseWav(arrayBuffer) {
     const dv = new DataView(arrayBuffer);
     if (dv.byteLength < 44 || dv.getUint32(0, false) !== 0x52494646 || dv.getUint32(8, false) !== 0x57415645) {
@@ -177,7 +186,8 @@
     return short[short.length >> 1];
   }
 
-  function decodeRuns(clean, unit) {
+  function decodeRuns(clean, unit, alphabet) {
+    const table = alphabet === 'ru' ? MORSE_RU : null;
     const out = [];
     let sym = '';
     for (const [s, d] of clean) {
@@ -186,7 +196,7 @@
         sym += u < 1.8 ? '.' : '-';
       } else {
         if (u < 1.8) continue;
-        if (sym) out.push(MORSE[sym] || '[' + sym + '?]');
+        if (sym) out.push((table && table[sym]) || MORSE[sym] || '[' + sym + '?]');
         sym = '';
         if (u >= 5) out.push('/');
       }
@@ -194,11 +204,11 @@
     return out.join(' ');
   }
 
-  function decode(samples, fs, tone) {
+  function decode(samples, fs, tone, alphabet) {
     const t = tone || findTone(samples, fs);
     const clean = keyingRuns(samples, fs, t);
     const unit = estimateUnit(clean, fs);
-    return { text: decodeRuns(clean, unit), tone: t, unitMs: unit * 1000 / fs };
+    return { text: decodeRuns(clean, unit, alphabet), tone: t, unitMs: unit * 1000 / fs };
   }
 
   /* Sliding-window live decoder: feed arbitrary PCM chunks, get growing text. */
@@ -210,7 +220,7 @@
     return done + next;
   }
 
-  function createLive(fs, onText) {
+  function createLive(fs, onText, alphabet) {
     const maxLen = Math.round(fs * 10);
     const step = Math.round(fs * 3);
     const buf = new Float32Array(maxLen);
@@ -219,7 +229,7 @@
     let committed = '';
 
     function run() {
-      const res = decode(buf.subarray(0, len), fs);
+      const res = decode(buf.subarray(0, len), fs, undefined, alphabet);
       if (!res.text) return;
       const merged = mergeText(committed, res.text);
       if (merged !== committed) {
