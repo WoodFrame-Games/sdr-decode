@@ -392,7 +392,7 @@ async function agentDecide(obs) {
       ' кГц (' + (agentDir > 0 ? 'вверх' : 'вниз') + ').',
     'На каждом шаге верни РОВНО один JSON-объект, без текста вокруг.',
     'Действия:',
-    '  {"action":"tune","freq":29100}',
+    '  {"action":"tune","freq":<кГц в пределах обхода>}',
     '  {"action":"decoder","name":"cw"}',
     '  {"action":"wait","seconds":20}',
     '  {"action":"log","text":"..."}',
@@ -419,12 +419,15 @@ async function agentListen() {
 }
 
 function agentGoTo(f) {
+  const low = Math.min(agentStartKHz, agentEndKHz);
+  const high = Math.max(agentStartKHz, agentEndKHz);
   let target = f;
+  if (!(target >= low && target <= high)) target = agentFreq + agentDir * agentStepKHz;
   let guard = 0;
   while ((agentVisited.get(Math.round(target)) || 0) >= 1 && !agentHeard && guard++ < 100) {
     target += agentDir * agentStepKHz;
   }
-  target = Math.min(29000, Math.max(0, target));
+  target = Math.min(high, Math.max(low, target));
   agentVisited.set(Math.round(target), (agentVisited.get(Math.round(target)) || 0) + 1);
   agentFreq = target;
   obsTune(target);
@@ -442,6 +445,8 @@ async function agentLoop() {
       return;
     }
 
+    obsLogLine('--- ' + agentFreq.toFixed(1) + ' kHz · ' + current().name + ' ---');
+
     await agentListen();
     if (!agentRunning) return;
 
@@ -453,7 +458,6 @@ async function agentLoop() {
       log_tail: obsLines.slice(-6),
     };
 
-    obsLogLine('--- ' + agentFreq.toFixed(1) + ' kHz · ' + current().name + ' ---');
     obsLogLine(spectrumLine());
 
     let decision;
