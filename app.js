@@ -41,6 +41,7 @@ const DECODERS = {
 const current = () => DECODERS[decoderSel.value] || DECODERS.cw;
 
 let lastDecode = null;
+let liveSpectrum = null;
 
 /* ---------- WAV input ---------- */
 
@@ -76,6 +77,43 @@ let liveProc = null;
 let liveSrc = null;
 let liveDecoder = null;
 
+function goertzelMag(seg, fs, f) {
+  const c = 2 * Math.cos(2 * Math.PI * f / fs);
+  let s1 = 0;
+  let s2 = 0;
+  for (let i = 0; i < seg.length; i++) {
+    const s0 = seg[i] + c * s1 - s2;
+    s2 = s1;
+    s1 = s0;
+  }
+  return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2));
+}
+
+function spectrumSummary(samples, fs) {
+  const n = Math.min(samples.length, Math.round(fs));
+  if (n < 512) return null;
+  const seg = samples.subarray(samples.length - n);
+
+  const bins = [];
+  let total = 0;
+  for (let f = 200; f <= 3000 && f < fs * 0.45; f += 100) {
+    const m = goertzelMag(seg, fs, f);
+    bins.push({ hz: f, mag: m });
+    total += m;
+  }
+  const mean = total / (bins.length || 1) || 1e-9;
+
+  let rms = 0;
+  for (let i = 0; i < seg.length; i++) rms += seg[i] * seg[i];
+  rms = Math.sqrt(rms / seg.length);
+
+  bins.sort((a, b) => b.mag - a.mag);
+  return {
+    rms,
+    peaks: bins.slice(0, 5).map((b) => ({ hz: b.hz, rel: Math.round(b.mag / mean) })),
+  };
+}
+
 function makeLive(fs, runFn, onText) {
   const maxLen = Math.round(fs * 10);
   const step = Math.round(fs * 3);
@@ -93,6 +131,7 @@ function makeLive(fs, runFn, onText) {
   }
 
   function run() {
+    liveSpectrum = spectrumSummary(buf.subarray(0, len), fs);
     const res = runFn(buf.subarray(0, len), fs);
     if (!res.text) return;
     const merged = merge(committed, res.text);
@@ -292,14 +331,14 @@ async function askAi() {
   }
 }
 
-/* ---------- frequency scan ---------- */
+/* ---------- agent observer ---------- */
 
-let obsRunning = false;
-let obsTimer = null;
-let obsFreq = 0;
-let obsEndKHz = 0;
-let obsStepKHz = 5;
-let obsDwellSec = 15;
+let agentRunning = false;
+let agentFreq = 0;
+let agentEndKHz = 0;
+let agentStepKHz = 10;
+let agentDwellSec = 15;
+let agentSteps = 0;
 const obsLines = [];
 
 function obsLogLine(line) {
@@ -315,60 +354,137 @@ function obsTune(f) {
   } catch (e) { /* frame gone */ }
 }
 
-function obsStop(msg) {
-  obsRunning = false;
-  clearTimeout(obsTimer);
+function agentStop(msg) {
+  agentRunning = false;
   obsStartBtn.hidden = false;
   obsStopBtn.hidden = true;
   if (obsLines.length) obsSaveBtn.hidden = false;
   if (msg) obsLogLine('# ' + msg);
 }
 
-async function obsNext() {
-  if (!obsRunning) return;
-  if (obsFreq > obsEndKHz + 1e-9) {
-    obsStop('скан завершён');
-    return;
+function parseAction(raw) {
+  if (!raw) return null;
+  const m = String(raw).match(/\{[\s\S]*\}/);
+  if (!m) return null;
+  try {
+    return JSON.parse(m[0]);
+  } catch (e) {
+    return null;
   }
-
-  const f = obsFreq;
-  obsTune(f);
-  obsLogLine('--- ' + f.toFixed(1) + ' kHz ---');
-  const from = lastDecode ? lastDecode.text.length : 0;
-
-  obsTimer = setTimeout(async () => {
-    if (!obsRunning) return;
-    const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
-
-    if (heard) {
-      obsLogLine('услышано: ' + heard.slice(-600));
-      try {
-        const ans = await askModel('Частота ' + f.toFixed(2) + ' кГц, USB. Декодер ' + current().name +
-          ' за ' + obsDwellSec + ' секунд услышал:\n' + heard.slice(-2000) +
-          '\n\nПроанализируй коротко: что это могло быть и что проверить?');
-        obsLogLine('AI: ' + ans);
-      } catch (e) {
-        obsLogLine(aiError(e));
-        obsStop('остановлено: ошибка AI');
-        return;
-      }
-    } else {
-      obsLogLine('тишина');
-    }
-
-    obsFreq += obsStepKHz;
-    obsNext();
-  }, obsDwellSec * 1000);
 }
 
-async function obsStartScan() {
+function spectrumLine() {
+  if (!liveSpectrum) return 'спектр: нет данных';
+  const top = liveSpectrum.peaks.map((p) => p.hz + 'Hz×' + p.rel).join(', ');
+  return 'спектр: ' + top + ' · rms ' + liveSpectrum.rms.toFixed(3);
+}
+
+async function agentDecide(obs) {
+  const user = [
+    'Ты автономный наблюдатель за КВ-диапазоном, обход идёт от 29000 к 10000 кГц.',
+    'На каждом шаге верни РОВНО один JSON-объект, без текста вокруг.',
+    'Действия:',
+    '  {"action":"tune","freq":29100}',
+    '  {"action":"decoder","name":"cw"}',
+    '  {"action":"wait","seconds":20}',
+    '  {"action":"log","text":"..."}',
+    '  {"action":"stop"}',
+    'decoder: cw | rtty50 | rtty4545.',
+    'Наблюдение: ' + JSON.stringify(obs),
+    'Если в спектре или тексте есть сигнал — попробуй подходящий декодер и увеличь паузу; если тишина — tune ниже на 5–25 кГц.',
+    'Не задерживайся на одной частоте больше двух шагов подряд.',
+  ].join('\n');
+  const raw = await askModel(user);
+  return { raw, action: parseAction(raw) };
+}
+
+async function agentLoop() {
+  while (agentRunning) {
+    if (agentFreq < agentEndKHz - 1e-9) {
+      agentStop('дошли до нижней границы');
+      return;
+    }
+    if (++agentSteps > 200) {
+      agentStop('лимит шагов');
+      return;
+    }
+
+    const from = lastDecode ? lastDecode.text.length : 0;
+    const obs = {
+      freq_khz: Number(agentFreq.toFixed(1)),
+      decoder: decoderSel.value,
+      spectrum: liveSpectrum,
+      heard_tail: lastDecode ? lastDecode.text.slice(-300) : '',
+      log_tail: obsLines.slice(-6),
+    };
+
+    obsLogLine('--- ' + agentFreq.toFixed(1) + ' kHz · ' + current().name + ' ---');
+    obsLogLine(spectrumLine());
+
+    let decision;
+    try {
+      decision = await agentDecide(obs);
+    } catch (e) {
+      obsLogLine(aiError(e));
+      agentStop('остановлено: ошибка AI');
+      return;
+    }
+
+    const act = decision.action;
+    obsLogLine('AI: ' + String(decision.raw || '').replace(/\s+/g, ' ').trim().slice(0, 260));
+
+    if (!act || !act.action) {
+      agentFreq -= agentStepKHz;
+      obsTune(agentFreq);
+      continue;
+    }
+
+    switch (act.action) {
+      case 'tune': {
+        const f = Number(act.freq);
+        if (Number.isFinite(f) && f >= agentEndKHz && f <= 29000) {
+          agentFreq = f;
+          obsTune(f);
+        } else {
+          agentFreq -= agentStepKHz;
+          obsTune(agentFreq);
+        }
+        break;
+      }
+      case 'decoder': {
+        const name = String(act.name || '');
+        if (DECODERS[name]) decoderSel.value = name;
+        break;
+      }
+      case 'wait': {
+        const secs = Math.min(60, Math.max(5, Number(act.seconds) || agentDwellSec));
+        obsLogLine('… жду ' + secs + ' с');
+        await new Promise((r) => setTimeout(r, secs * 1000));
+        const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
+        if (heard) obsLogLine('услышано: ' + heard.slice(-500));
+        break;
+      }
+      case 'log':
+        obsLogLine('note: ' + String(act.text || '').slice(0, 300));
+        break;
+      case 'stop':
+        agentStop('модель завершила обход');
+        return;
+      default:
+        agentFreq -= agentStepKHz;
+        obsTune(agentFreq);
+    }
+  }
+}
+
+async function agentStart() {
   const start = parseFloat(obsStart.value);
   const end = parseFloat(obsEnd.value);
   const step = parseFloat(obsStep.value);
   const dwell = parseFloat(obsDwell.value);
 
-  if (![start, end, step, dwell].every(Number.isFinite) || step <= 0 || dwell < 3 || end < start) {
-    obsLogLine('проверь параметры скана');
+  if (![start, end, step, dwell].every(Number.isFinite) || step <= 0 || dwell < 3 || end >= start) {
+    obsLogLine('проверь параметры: от > до, шаг > 0, пауза >= 3');
     return;
   }
   if (!liveDecoder) {
@@ -379,19 +495,21 @@ async function obsStartScan() {
     }
   }
 
-  obsFreq = start;
-  obsEndKHz = end;
-  obsStepKHz = step;
-  obsDwellSec = dwell;
-  obsRunning = true;
+  agentFreq = start;
+  agentEndKHz = end;
+  agentStepKHz = step;
+  agentDwellSec = dwell;
+  agentSteps = 0;
+  agentRunning = true;
   obsStartBtn.hidden = true;
   obsStopBtn.hidden = false;
-  obsLogLine('# скан ' + start + '–' + end + ' кГц, шаг ' + step + ', ' + dwell + ' с, модель ' + aiModel.value);
-  obsNext();
+  obsLogLine('# агент ' + start + ' → ' + end + ' кГц, шаг ' + step + ', пауза ' + dwell + ' с, ' + aiModel.value);
+  obsTune(agentFreq);
+  agentLoop();
 }
 
-obsStartBtn.addEventListener('click', obsStartScan);
-obsStopBtn.addEventListener('click', () => obsStop('остановлено'));
+obsStartBtn.addEventListener('click', agentStart);
+obsStopBtn.addEventListener('click', () => agentStop('остановлено'));
 obsSaveBtn.addEventListener('click', () => {
   const blob = new Blob([obsLines.join('\n')], { type: 'text/plain' });
   const a = document.createElement('a');
