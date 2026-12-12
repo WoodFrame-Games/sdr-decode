@@ -1,0 +1,227 @@
+:root {
+  --ink: #e8dcc6;
+  --dim: #cbb58c;
+  --amber: #ffcf8a;
+  --panel: #17120d;
+}
+
+* { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  min-height: 100%;
+  background:
+    radial-gradient(1000px 500px at 50% 0%, #241f1b 0%, #15110e 55%, #0c0907 100%);
+  font-family: Georgia, 'Times New Roman', serif;
+  color: var(--ink);
+}
+
+body {
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+/* ---------- top bar ---------- */
+
+.topbar {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+  flex-wrap: wrap;
+  width: min(920px, 94vw);
+  margin: 0 auto;
+  padding: 18px 0 0;
+}
+.mark {
+  font-size: 18px;
+  font-weight: 700;
+  letter-spacing: .38em;
+  color: #d9c49c;
+}
+.sub {
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  letter-spacing: .14em;
+  color: #8f7d63;
+  text-transform: uppercase;
+}
+
+/* ---------- bench ---------- */
+
+.bench {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+  width: min(920px, 94vw);
+  margin: 0 auto;
+  padding: 22px 0 40px;
+}
+
+/* ---------- decoder ---------- */
+
+.decoder {
+  width: 100%;
+  display: flex;
+  flex-direction: column;
+  border-radius: 10px;
+  border: 1px solid #3a2c1c;
+  background: rgba(23, 18, 13, .97);
+  box-shadow: 0 24px 48px -24px rgba(0, 0, 0, .9), inset 0 1px 0 rgba(255, 255, 255, .05);
+  overflow: hidden;
+}
+
+.dec-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 12px;
+  cursor: pointer;
+  background: linear-gradient(#2a1f14, #1d150e);
+  border-bottom: 1px solid #2c231a;
+  user-select: none;
+}
+
+.dec-title {
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: .3em;
+  color: var(--dim);
+}
+
+.dec-meta {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  color: #9d8c72;
+}
+
+.dec-arrow { font-size: 12px; color: var(--dim); }
+
+.dec-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px 12px;
+}
+.dec-body[hidden] { display: none; }
+
+.dec-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+#decoderSel {
+  flex: 1 1 150px;
+  min-width: 140px;
+  padding: 7px 8px;
+  border-radius: 3px;
+  border: 1px solid #3a2c1c;
+  background: #120d08;
+  color: var(--amber);
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  outline: none;
+}
+
+.btn {
+  appearance: none;
+  border: 0;
+  cursor: pointer;
+  padding: 7px 10px;
+  border-radius: 3px;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .12em;
+  color: #2a1a08;
+  background: linear-gradient(#e2c98d, #b8934f 55%, #8a6a2f);
+  box-shadow: 0 2px 0 #5d4420, inset 0 1px 0 rgba(255, 255, 255, .5);
+}
+.btn:disabled { opacity: .5; cursor: wait; }
+
+.dec-out {
+  margin: 0;
+  min-height: 220px;
+  max-height: 52vh;
+  overflow: auto;
+  padding: 9px 10px;
+  border-radius: 4px;
+  background: #120d08;
+  border: 1px solid #3a2c1c;
+  color: var(--amber);
+  font-family: 'Courier New', monospace;
+  font-size: 12px;
+  line-height: 1.5;
+  white-space: pre-wrap;
+  word-break: break-word;
+}
+
+/* ---------- receiver window ---------- */
+
+.pip {
+  width: 100%;
+  border-radius: 10px;
+  border: 1px solid #3a2c1c;
+  background: #100c08;
+  box-shadow: 0 30px 60px -24px rgba(0, 0, 0, .95), inset 0 1px 0 rgba(255, 255, 255, .05);
+  overflow: hidden;
+}
+
+.pip-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 9px;
+  user-select: none;
+  background: linear-gradient(#2a1f14, #1d150e);
+  border-bottom: 1px solid #2c231a;
+}
+
+.pip-title {
+  flex: 1;
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: .24em;
+  color: var(--dim);
+}
+
+.pip-btn {
+  appearance: none;
+  border: 0;
+  width: 20px;
+  height: 18px;
+  border-radius: 3px;
+  cursor: pointer;
+  font-family: 'Courier New', monospace;
+  font-size: 11px;
+  line-height: 1;
+  color: #2a1a08;
+  background: linear-gradient(#e2c98d, #b8934f 60%, #8a6a2f);
+}
+
+.pip-body {
+  height: min(560px, 62vh);
+}
+.pip-body[hidden] { display: none; }
+
+#sdr {
+  display: block;
+  width: 100%;
+  height: 100%;
+  border: 0;
+  background: #fff;
+}
+
+@media (max-width: 900px) {
+  .pip-body { height: 48vh; }
+}

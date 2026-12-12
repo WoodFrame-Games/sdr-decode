@@ -1,0 +1,258 @@
+'use strict';
+
+/* CW (Morse) decoder: WAV in, text out. Pure JS, no dependencies. */
+
+(function (root) {
+
+  const MORSE = {
+    '.-': 'A', '-...': 'B', '-.-.': 'C', '-..': 'D', '.': 'E', '..-.': 'F', '--.': 'G',
+    '....': 'H', '..': 'I', '.---': 'J', '-.-': 'K', '.-..': 'L', '--': 'M', '-.': 'N',
+    '---': 'O', '.--.': 'P', '--.-': 'Q', '.-.': 'R', '...': 'S', '-': 'T', '..-': 'U',
+    '...-': 'V', '.--': 'W', '-..-': 'X', '-.--': 'Y', '--..': 'Z',
+    '-----': '0', '.----': '1', '..---': '2', '...--': '3', '....-': '4',
+    '.....': '5', '-....': '6', '--...': '7', '---..': '8', '----.': '9',
+    '.-.-.-': '.', '--..--': ',', '..--..': '?', '-..-.': '/', '-....-': '-',
+    '-.--.': '(', '-.--.-': ')', '.-..-.': '"', '---...': ':', '-.-.-.': ';',
+    '.--.-.': '@', '-...-': '=', '.-.-.': 'AR', '-...-.-': 'SK', '...-.-': 'VE',
+  };
+
+  function parseWav(arrayBuffer) {
+    const dv = new DataView(arrayBuffer);
+    if (dv.byteLength < 44 || dv.getUint32(0, false) !== 0x52494646 || dv.getUint32(8, false) !== 0x57415645) {
+      throw new Error('это не WAV');
+    }
+    let off = 12;
+    let fmt = null;
+    let dataOff = -1;
+    let dataLen = 0;
+    while (off + 8 <= dv.byteLength) {
+      const id = dv.getUint32(off, false);
+      const size = dv.getUint32(off + 4, true);
+      const body = off + 8;
+      if (id === 0x666d7420) {
+        fmt = {
+          format: dv.getUint16(body, true),
+          channels: dv.getUint16(body + 2, true),
+          rate: dv.getUint32(body + 4, true),
+          bits: dv.getUint16(body + 14, true),
+        };
+      } else if (id === 0x64617461) {
+        dataOff = body;
+        dataLen = size;
+      }
+      off = body + size + (size & 1);
+    }
+    if (!fmt || dataOff < 0) throw new Error('битый WAV');
+    if (fmt.format !== 1) throw new Error('поддерживается только PCM WAV');
+
+    const { channels, rate, bits } = fmt;
+    const bytes = bits / 8;
+    const frames = Math.floor(Math.min(dataLen, dv.byteLength - dataOff) / (bytes * channels));
+    const out = new Float32Array(frames);
+    for (let i = 0; i < frames; i++) {
+      let sum = 0;
+      for (let c = 0; c < channels; c++) {
+        const p = dataOff + (i * channels + c) * bytes;
+        let v;
+        if (bits === 16) v = dv.getInt16(p, true) / 32768;
+        else if (bits === 8) v = (dv.getUint8(p) - 128) / 128;
+        else if (bits === 32) v = dv.getInt32(p, true) / 2147483648;
+        else throw new Error('неподдерживаемая разрядность: ' + bits);
+        sum += v;
+      }
+      out[i] = sum / channels;
+    }
+    return { fs: rate, samples: out };
+  }
+
+  function goertzel(seg, fs, f) {
+    const c = 2 * Math.cos(2 * Math.PI * f / fs);
+    let s1 = 0;
+    let s2 = 0;
+    for (let i = 0; i < seg.length; i++) {
+      const s0 = seg[i] + c * s1 - s2;
+      s2 = s1;
+      s1 = s0;
+    }
+    return Math.sqrt(Math.max(0, s1 * s1 + s2 * s2 - c * s1 * s2));
+  }
+
+  function findTone(samples, fs, lo = 200, hi = 3000) {
+    const n = Math.min(samples.length, 4096);
+    if (n < 256) return (lo + hi) / 2;
+    const top = Math.min(hi, fs * 0.45);
+    const step = 5;
+    const freqs = [];
+    for (let f = lo; f <= top; f += step) freqs.push(f);
+    const mags = new Float64Array(freqs.length);
+
+    for (let wi = 0; wi < 4; wi++) {
+      const start = Math.max(0, Math.floor((samples.length - n) * wi / 3));
+      const seg = samples.subarray(start, start + n);
+      for (let k = 0; k < freqs.length; k++) {
+        const m = goertzel(seg, fs, freqs[k]);
+        if (m > mags[k]) mags[k] = m;
+      }
+    }
+
+    const half = Math.round(100 / step);
+    let best = { prom: 0, f: freqs[0] || 800 };
+    for (let k = 0; k < freqs.length; k++) {
+      const a = Math.max(0, k - half);
+      const b = Math.min(freqs.length, k + half + 1);
+      const local = Array.from(mags.slice(a, b)).sort((x, y) => x - y);
+      const med = local[local.length >> 1] || 1e-9;
+      const prom = mags[k] / med;
+      if (prom > best.prom) best = { prom, f: freqs[k] };
+    }
+    return best.f;
+  }
+
+  function keyingRuns(samples, fs, tone, bw = 25) {
+    const w = 2 * Math.PI * tone / fs;
+    const r = Math.exp(-Math.PI * bw / fs);
+    const rotRe = Math.cos(w) * r;
+    const rotIm = Math.sin(w) * r;
+
+    let yr = 0;
+    let yi = 0;
+    const env = new Float32Array(samples.length);
+    for (let i = 0; i < samples.length; i++) {
+      const v = samples[i];
+      const nr = v + (yr * rotRe - yi * rotIm);
+      const ni = yr * rotIm + yi * rotRe;
+      yr = nr;
+      yi = ni;
+      env[i] = Math.hypot(yr, yi);
+    }
+
+    const k = Math.max(1, Math.round(fs * 0.003));
+    let acc = 0;
+    for (let i = 0; i < k; i++) acc += env[i];
+    const sm = new Float32Array(env.length - k);
+    for (let i = 0; i < sm.length; i++) {
+      sm[i] = acc / k;
+      acc += env[i + k] - env[i];
+    }
+
+    let mx = 0;
+    for (let i = 0; i < sm.length; i++) if (sm[i] > mx) mx = sm[i];
+    if (!mx) return [];
+
+    const hi = mx * 0.45;
+    const lo = mx * 0.18;
+    const minlen = Math.round(fs * 0.008);
+    const runs = [];
+    let cur = false;
+    let start = 0;
+    let on = [];
+    for (let i = 0; i < sm.length; i++) {
+      if (cur && sm[i] < lo) cur = false;
+      else if (!cur && sm[i] > hi) cur = true;
+      on.push(cur);
+    }
+    cur = on[0];
+    for (let i = 0; i < on.length; i++) {
+      if (on[i] !== cur) {
+        runs.push([cur, i - start]);
+        cur = on[i];
+        start = i;
+      }
+    }
+    runs.push([cur, on.length - start]);
+
+    const clean = [];
+    for (const [s, d] of runs) {
+      if (clean.length && d < minlen) clean[clean.length - 1][1] += d;
+      else if (clean.length && clean[clean.length - 1][0] === s) clean[clean.length - 1][1] += d;
+      else clean.push([s, d]);
+    }
+    return clean;
+  }
+
+  function estimateUnit(clean, fs) {
+    const marks = clean.filter(([s, d]) => s && d < fs * 0.15).map(([, d]) => d).sort((a, b) => a - b);
+    if (!marks.length) return fs * 0.06;
+    const short = marks.slice(0, Math.max(1, Math.round(marks.length * 0.4)));
+    return short[short.length >> 1];
+  }
+
+  function decodeRuns(clean, unit) {
+    const out = [];
+    let sym = '';
+    for (const [s, d] of clean) {
+      const u = d / unit;
+      if (s) {
+        sym += u < 1.8 ? '.' : '-';
+      } else {
+        if (u < 1.8) continue;
+        if (sym) out.push(MORSE[sym] || '[' + sym + '?]');
+        sym = '';
+        if (u >= 5) out.push('/');
+      }
+    }
+    return out.join(' ');
+  }
+
+  function decode(samples, fs, tone) {
+    const t = tone || findTone(samples, fs);
+    const clean = keyingRuns(samples, fs, t);
+    const unit = estimateUnit(clean, fs);
+    return { text: decodeRuns(clean, unit), tone: t, unitMs: unit * 1000 / fs };
+  }
+
+  /* Sliding-window live decoder: feed arbitrary PCM chunks, get growing text. */
+  function mergeText(done, next) {
+    const max = Math.min(done.length, next.length);
+    for (let k = max; k > 0; k--) {
+      if (done.endsWith(next.slice(0, k))) return done + next.slice(k);
+    }
+    return done + next;
+  }
+
+  function createLive(fs, onText) {
+    const maxLen = Math.round(fs * 10);
+    const step = Math.round(fs * 3);
+    const buf = new Float32Array(maxLen);
+    let len = 0;
+    let since = 0;
+    let committed = '';
+
+    function run() {
+      const res = decode(buf.subarray(0, len), fs);
+      if (!res.text) return;
+      const merged = mergeText(committed, res.text);
+      if (merged !== committed) {
+        committed = merged;
+        onText(committed);
+      }
+    }
+
+    function feed(chunk) {
+      if (chunk.length >= maxLen) {
+        buf.set(chunk.subarray(chunk.length - maxLen));
+        len = maxLen;
+      } else {
+        if (len + chunk.length > maxLen) {
+          const drop = len + chunk.length - maxLen;
+          buf.copyWithin(0, drop, len);
+          len -= drop;
+        }
+        buf.set(chunk, len);
+        len += chunk.length;
+      }
+      since += chunk.length;
+      if (since >= step && len >= fs * 2) {
+        since = 0;
+        run();
+      }
+    }
+
+    return { feed, flush: run, get text() { return committed; } };
+  }
+
+  const api = { parseWav, decode, findTone, createLive };
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+  root.CW = api;
+
+})(typeof window !== 'undefined' ? window : globalThis);

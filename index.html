@@ -1,0 +1,59 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>SDR · decode</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<header class="topbar">
+  <span class="mark">SDR · DECODE</span>
+  <span class="sub">приёмник в окошке · расшифровка на столе</span>
+</header>
+
+<main class="bench">
+
+  <section class="decoder" id="decoder">
+    <header class="dec-head" id="decToggle">
+      <span class="dec-title">DECODER</span>
+      <span class="dec-meta" id="decMeta">WAV или LIVE</span>
+      <span class="dec-arrow" id="decArrow">▾</span>
+    </header>
+
+    <div class="dec-body" id="decBody">
+      <div class="dec-row">
+        <select id="decoderSel" aria-label="Декодер">
+          <option value="cw">CW · морзе</option>
+          <option value="rtty50">RTTY · 50 бод</option>
+          <option value="rtty4545">RTTY · 45.45 бод</option>
+        </select>
+        <label class="btn" for="fileInput">WAV<input id="fileInput" type="file" accept=".wav,audio/wav" hidden></label>
+        <button class="btn" id="liveBtn">LIVE</button>
+        <button class="btn" id="liveStop" hidden>STOP</button>
+        <button class="btn" id="clearBtn">CLEAR</button>
+      </div>
+      <pre id="out" class="dec-out"></pre>
+    </div>
+  </section>
+
+  <aside class="pip" id="pip">
+    <div class="pip-bar" id="pipBar">
+      <span class="pip-title">WEBSDR · TWENTE</span>
+      <button class="pip-btn" id="pipToggle" title="Свернуть/развернуть">−</button>
+    </div>
+    <div class="pip-body" id="pipBody">
+      <iframe id="sdr" src="http://websdr.ewi.utwente.nl:8901/"
+              sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
+              allow="autoplay; fullscreen" title="WebSDR"></iframe>
+    </div>
+  </aside>
+
+</main>
+
+<script src="cw.js"></script>
+<script src="rtty.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
