@@ -407,6 +407,15 @@ async function agentDecide(obs) {
   return { raw, action: parseAction(raw) };
 }
 
+function meaningful(text) {
+  const t = String(text).replace(/[\s\/]/g, '');
+  if (t.length < 3) return '';
+  let et = 0;
+  for (const ch of t) if (ch === 'E' || ch === 'T') et++;
+  if (et / t.length > 0.7) return '';
+  return String(text).trim();
+}
+
 async function agentListen() {
   if (agentListenedAt === agentFreq) return;
   agentListenedAt = agentFreq;
@@ -414,8 +423,9 @@ async function agentListen() {
   obsLogLine('… слушаю ' + agentDwellSec + ' с');
   await sleepMs(agentDwellSec * 1000);
   const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
-  agentHeard = heard;
-  if (heard) obsLogLine('услышано: ' + heard.slice(-500));
+  agentHeard = meaningful(heard);
+  if (agentHeard) obsLogLine('услышано: ' + agentHeard.slice(-500));
+  else if (heard) obsLogLine('шум: ' + heard.slice(-200));
 }
 
 function agentGoTo(f) {
@@ -423,10 +433,18 @@ function agentGoTo(f) {
   const high = Math.max(agentStartKHz, agentEndKHz);
   let target = f;
   if (!(target >= low && target <= high)) target = agentFreq + agentDir * agentStepKHz;
+
   let guard = 0;
-  while ((agentVisited.get(Math.round(target)) || 0) >= 1 && !agentHeard && guard++ < 100) {
-    target += agentDir * agentStepKHz;
+  while (guard++ < 200) {
+    const seen = agentVisited.get(Math.round(target)) || 0;
+    if (seen === 0) break;
+    if (seen >= 2 || !agentHeard) {
+      target += agentDir * agentStepKHz;
+      continue;
+    }
+    break;
   }
+
   target = Math.min(high, Math.max(low, target));
   agentVisited.set(Math.round(target), (agentVisited.get(Math.round(target)) || 0) + 1);
   agentFreq = target;
