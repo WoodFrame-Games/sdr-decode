@@ -443,7 +443,7 @@ async function agentJudge(text) {
   let signal = parsed.signal === true;
   const evidence = String(parsed.evidence || '');
   if (signal && evidence) {
-    const tokens = evidence.toUpperCase().split(/[^A-Z0-9]+/).filter((t) => t.length >= 2);
+    const tokens = evidence.toUpperCase().match(/[A-Z0-9]{4,}/g) || [];
     const found = tokens.some((t) => String(text).toUpperCase().includes(t));
     if (!found) signal = false;
   } else if (signal && !evidence) {
