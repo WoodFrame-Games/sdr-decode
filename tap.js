@@ -21,7 +21,7 @@
     wiring = true;
 
     silentGain = ctx.createGain();
-    silentGain.gain.value = 0;          // everything routed here is inaudible
+    silentGain.gain.value = 1;          // audible by default; the page can mute it
 
     procNode = ctx.createScriptProcessor(4096, 1, 1);
     procNode.onaudioprocess = function (e) {

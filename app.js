@@ -791,7 +791,11 @@ function updateSdrStatus() {
     const wsId = w && w.soundapplet ? w.soundapplet.getid() : '?';
     const muteEl = doc && doc.getElementById('mutecheckbox');
     const muted = muteEl ? (muteEl.checked ? 'mute' : 'sound') : '?';
-    sdrStatusEl.textContent = 'audio ' + ctx + ' · ws ' + wsId + ' · ' + muted;
+    const tap = w && w.__sdrTap;
+    const want = sdrSoundOn ? 1 : 0;
+    if (tap && tap.silent.gain.value !== want) sendSdrAudio();
+    sdrStatusEl.textContent = 'audio ' + ctx + ' · ws ' + wsId + ' · ' + muted +
+      (tap ? ' · tap ' + tap.silent.gain.value : '');
   } catch (e) {
     sdrStatusEl.textContent = 'audio: нет доступа';
   }
