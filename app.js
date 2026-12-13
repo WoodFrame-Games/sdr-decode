@@ -353,6 +353,7 @@ let agentStepKHz = 10;
 let agentDwellSec = 5;
 let agentListenedAt = null;
 let agentHeard = '';
+let agentVerdict = null;
 const agentVisited = new Map();
 const obsLines = [];
 
@@ -426,6 +427,28 @@ function meaningful(text) {
   return String(text).trim();
 }
 
+async function agentJudge(text) {
+  const user = 'Ты оцениваешь расшифровку радиоперехвата (RTTY/CW), полученную автоматическим декодером.\n' +
+    'Текст:\n' + String(text).slice(-800) + '\n\n' +
+    'Реши, есть ли в этом осмысленный сигнал или это шум/мусор декодера.\n' +
+    'Правила:\n' +
+    '- ШУМ: почти только одиночные E и T, редкие случайные буквы, нет слов, цифр, позывных.\n' +
+    '- СИГНАЛ: есть позывные (вида DL7NX, K0TE, DDH47), CQ/DE, цифры или кодовые группы, осмысленные слова.\n' +
+    '- Если сомневаешься - signal:false.\n' +
+    'Ответь РОВНО одним JSON без текста вокруг: ' +
+    '{"signal":true|false,"kind":"cw|rtty|voice|noise|unknown","why":"кратко по-русски, с цитатой из текста"}';
+  const raw = await askModel(user);
+  const parsed = parseAction(raw);
+  if (!parsed || typeof parsed.signal !== 'boolean') {
+    return { signal: null, kind: 'unknown', why: String(raw || '').slice(0, 120) };
+  }
+  return {
+    signal: parsed.signal,
+    kind: String(parsed.kind || 'unknown'),
+    why: String(parsed.why || '').slice(0, 160),
+  };
+}
+
 async function agentListen() {
   if (agentListenedAt === agentFreq) return;
   agentListenedAt = agentFreq;
@@ -435,9 +458,22 @@ async function agentListen() {
   await sleepMs(agentDwellSec * 1000);
 
   const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
-  agentHeard = meaningful(heard);
+  let interesting = false;
+  agentVerdict = null;
 
-  if (!agentHeard && liveBuffer && liveBufferFs) {
+  if (heard) {
+    try {
+      agentVerdict = await agentJudge(heard);
+      interesting = agentVerdict.signal === true;
+      obsLogLine('оценка: ' + (interesting ? 'сигнал' : 'шум') + ' · ' + agentVerdict.kind + ' · ' + agentVerdict.why);
+    } catch (e) {
+      obsLogLine(aiError(e));
+    }
+  }
+
+  agentHeard = interesting ? heard : meaningful(heard);
+
+  if (!interesting && liveBuffer && liveBufferFs) {
     /* CW was just noise: try the RTTY decoders on the same audio */
     for (const id of ['rtty50', 'rtty4545']) {
       let r;
@@ -449,6 +485,7 @@ async function agentListen() {
       const m = meaningful(r.text);
       if (m && (r.ratio || 0) >= 0.9) {
         agentHeard = m;
+        interesting = true;
         decoderSel.value = id;
         obsLogLine('RTTY (' + DECODERS[id].name + '): ' + m.slice(-400));
         break;
@@ -456,7 +493,7 @@ async function agentListen() {
     }
   }
 
-  if (agentHeard) {
+  if (interesting) {
     obsLogLine('услышано: ' + agentHeard.slice(-500));
     const extra = Math.min(45, agentDwellSec * 3);
     obsLogLine('… сигнал есть, слушаю ещё ' + extra + ' с');
