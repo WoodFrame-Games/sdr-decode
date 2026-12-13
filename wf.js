@@ -42,6 +42,10 @@
   let drag = null;
   let mode = 'USB';
 
+  /* rows kept in power values plus the window they were captured in, so a
+     zoom or pan can be re-drawn over the existing history at once */
+  const history = [];
+
   /* our view of the band, in the receiver's own units */
   let view = { zoom: 0, start: 0 };
   let lastBand = null;
@@ -152,6 +156,12 @@
 
   function paintRow(row) {
     if (!g) return;
+    const st = state();
+    if (st) {
+      history.push({ b: Uint8Array.from(row), lo: st.center - st.span / 2, span: st.span });
+      if (history.length > H) history.shift();
+    }
+
     /* newest row at the bottom edge: history moves up */
     g.drawImage(canvas, 0, 1, WIDTH, H - 1, 0, 0, WIDTH, H - 1);
     const img = g.createImageData(WIDTH, 1);
@@ -159,6 +169,35 @@
     for (let i = 0; i < WIDTH; i++) px[i] = lut[row[i] & 0xff];
     g.putImageData(img, 0, H - 1);
     rows++;
+  }
+
+  /* repaint the kept rows into the current frequency window */
+  function redrawHistory(st) {
+    if (!g) return;
+    const img = g.createImageData(WIDTH, H);
+    const px = new Uint32Array(img.data.buffer);
+
+    if (st && st.span) {
+      const newLo = st.center - st.span / 2;
+      const rowsKept = history.slice(-H);
+      const top = H - rowsKept.length;
+      for (let r = 0; r < rowsKept.length; r++) {
+        const h = rowsKept[r];
+        const dst = (top + r) * WIDTH;
+        const k = WIDTH / h.span;
+        for (let x = 0; x < WIDTH; x++) {
+          const f = newLo + ((x + 0.5) / WIDTH) * st.span;
+          const sx = Math.round((f - h.lo) * k - 0.5);
+          px[dst + x] = sx >= 0 && sx < WIDTH ? lut[h.b[sx]] : 0xff000000;
+        }
+      }
+    }
+
+    g.putImageData(img, 0, 0);
+  }
+
+  function scheduleRedraw() {
+    redrawHistory(state());
   }
 
   function fmt(f) {
@@ -301,6 +340,7 @@
       sendTimer = null;
       sendView();
     }, 60);
+    scheduleRedraw();
   }
 
   function zoomFull() {
@@ -352,6 +392,7 @@
           if (msg && Number.isFinite(msg.zoom) && Number.isFinite(msg.start)) {
             /* the receiver quantises start; follow what it really shows */
             view = { zoom: msg.zoom, start: msg.start };
+            scheduleRedraw();
             syncReadout();
           }
         } catch (err) { /* not ours */ }
@@ -386,6 +427,7 @@
       if (b.zoom !== view.zoom || b.start !== view.start) {
         view = { zoom: b.zoom, start: b.start };
         sendView();
+        scheduleRedraw();
       }
     }
 
@@ -676,6 +718,7 @@
 
   function clear() {
     if (!g) return;
+    history.length = 0;
     g.fillStyle = '#0b0805';
     g.fillRect(0, 0, WIDTH, H);
     rows = 0;
