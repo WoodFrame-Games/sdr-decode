@@ -180,10 +180,22 @@
   }
 
   function estimateUnit(clean, fs) {
-    const marks = clean.filter(([s, d]) => s && d < fs * 0.15).map(([, d]) => d).sort((a, b) => a - b);
+    const marks = clean.filter(([s, d]) => s && d < fs * 0.2).map(([, d]) => d);
     if (!marks.length) return fs * 0.06;
-    const short = marks.slice(0, Math.max(1, Math.round(marks.length * 0.4)));
-    return short[short.length >> 1];
+    /* try each distinct duration as a candidate dot length and keep the one
+       that explains the most marks as 1 or 3 units (robust against glitches) */
+    const cands = [...new Set(marks.map((d) => Math.round(d / fs * 1000)))].map((ms) => ms * fs / 1000);
+    let best = { score: -1, unit: marks[0] };
+    for (const cand of cands) {
+      let ok = 0;
+      for (const d of marks) {
+        const u = d / cand;
+        if (Math.abs(u - 1) <= 0.3 || Math.abs(u - 3) <= 0.9) ok++;
+      }
+      const score = ok / marks.length;
+      if (score > best.score) best = { score, unit: cand };
+    }
+    return best.unit;
   }
 
   function fitFraction(clean, unit) {
@@ -226,6 +238,22 @@
     return { text: out.join(' '), valid, unknown };
   }
 
+  function denoiseRuns(clean, unit) {
+    const out = [];
+    for (const [s, d] of clean) {
+      if (s && d < unit * 0.4) {
+        /* too short to be a dot: fold it into the surrounding gap */
+        if (out.length && !out[out.length - 1][0]) out[out.length - 1][1] += d;
+        else out.push([0, d]);
+      } else if (out.length && out[out.length - 1][0] === s) {
+        out[out.length - 1][1] += d;
+      } else {
+        out.push([s, d]);
+      }
+    }
+    return out;
+  }
+
   function decode(samples, fs, tone, alphabet) {
     const t = tone || findTone(samples, fs);
     let best = null;
@@ -236,10 +264,11 @@
       const clean = keyingRuns(samples, fs, t, bw);
       const unit = estimateUnit(clean, fs);
       if (!unit) continue;
-      const fit = fitFraction(clean, unit);
-      const res = decodeRuns(clean, unit, alphabet);
+      const den = denoiseRuns(clean, unit);
+      const fit = fitFraction(den, unit);
+      const res = decodeRuns(den, unit, alphabet);
       const score = fit * Math.max(0, res.valid - 2 * res.unknown);
-      if (!best || score > best.score) best = { score, clean, unit, bw, fit, res };
+      if (!best || score > best.score) best = { score, clean: den, unit, bw, fit, res };
     }
     if (!best) return { text: '', tone: t, unitMs: 0, quality: 0, bw: 0 };
     return {
