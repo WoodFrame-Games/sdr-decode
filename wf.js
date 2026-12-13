@@ -196,8 +196,22 @@
     g.putImageData(img, 0, 0);
   }
 
+  let lastRedraw = 0;
+  let redrawTimer = null;
+
   function scheduleRedraw() {
-    redrawHistory(state());
+    const wait = 45 - (Date.now() - lastRedraw);
+    if (wait <= 0) {
+      lastRedraw = Date.now();
+      redrawHistory(state());
+      return;
+    }
+    if (redrawTimer) return;
+    redrawTimer = setTimeout(() => {
+      redrawTimer = null;
+      lastRedraw = Date.now();
+      redrawHistory(state());
+    }, wait);
   }
 
   function fmt(f) {
