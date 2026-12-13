@@ -723,3 +723,22 @@ async function transcribe() {
 }
 
 speechBtn.addEventListener('click', transcribe);
+
+/* ---------- audio unlock ---------- */
+
+/* browsers keep the receiver's AudioContext suspended until a user gesture;
+   the first click or key anywhere on our page resumes it. */
+function unlockSdrAudio() {
+  try {
+    const w = sdrFrame.contentWindow;
+    if (!w) return;
+    if (w.document && w.document.ct && w.document.ct.state === 'suspended') w.document.ct.resume();
+    if (w.soundapplet) {
+      w.soundapplet.mute(0);
+      w.soundapplet.audioresume();
+    }
+  } catch (e) { /* no sdr yet */ }
+}
+
+document.addEventListener('pointerdown', unlockSdrAudio, true);
+document.addEventListener('keydown', unlockSdrAudio, true);
