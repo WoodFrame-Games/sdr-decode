@@ -672,9 +672,44 @@ obsSaveBtn.addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
-/* ---------- speech to text (relay /asr -> whisper.cpp) ---------- */
+/* ---------- continuous speech (relay /asr -> whisper.cpp) ---------- */
 
 const speechBtn = document.getElementById('speechBtn');
+
+let asrChunks = [];
+let asrLen = 0;
+let asrRate = 0;
+let asrRunning = false;
+let asrBusy = false;
+let asrLast = '';
+let asrTimer = null;
+
+/* rolling receiver audio for speech; starts no decoder */
+window.addEventListener('message', (e) => {
+  const d = e.data;
+  if (!d || d.type !== 'sdr-pcm' || !Array.isArray(d.samples)) return;
+  asrRate = d.rate;
+  const chunk = Float32Array.from(d.samples);
+  asrChunks.push(chunk);
+  asrLen += chunk.length;
+  const max = Math.round(asrRate * 15);
+  while (asrLen > max && asrChunks.length > 1) {
+    asrLen -= asrChunks.shift().length;
+  }
+});
+
+function asrTake(seconds) {
+  const need = Math.round(seconds * asrRate);
+  const out = new Float32Array(Math.min(need, asrLen));
+  let o = out.length;
+  for (let i = asrChunks.length - 1; i >= 0 && o > 0; i--) {
+    const c = asrChunks[i];
+    const take = Math.min(c.length, o);
+    o -= take;
+    out.set(c.subarray(c.length - take), o);
+  }
+  return out;
+}
 
 function encodeWav(samples, rate) {
   const n = samples.length;
@@ -689,28 +724,64 @@ function encodeWav(samples, rate) {
   return new Blob([ab], { type: 'audio/wav' });
 }
 
-async function transcribe() {
-  aiOut.hidden = false;
-  if (!liveBuffer || !liveBufferFs) {
-    aiOut.textContent = 'сначала LIVE: нужен звук приёмника';
-    return;
-  }
-  aiOut.textContent = 'слушаю ' + (liveBuffer.length / liveBufferFs).toFixed(0) + ' с…';
-  speechBtn.disabled = true;
+function asrRms(a) {
+  let s = 0;
+  for (let i = 0; i < a.length; i++) s += a[i] * a[i];
+  return Math.sqrt(s / (a.length || 1));
+}
+
+async function asrOnce() {
+  if (!asrLen || asrBusy || !asrRunning) return;
+  const buf = asrTake(10);
+  if (asrRms(buf) < 0.005) return;
+
+  asrBusy = true;
   try {
-    const res = await fetch('/asr', { method: 'POST', body: encodeWav(liveBuffer, liveBufferFs) });
-    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 160));
+    const res = await fetch('/asr', { method: 'POST', body: encodeWav(buf, asrRate) });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 120));
     const data = await res.json();
-    aiOut.textContent = 'язык: ' + (data.language || '?') + ' · ' + data.ms + ' мс\n' +
-      (data.text || '(речи не разобрал)');
+    const text = (data.text || '').trim();
+    const conf = data.langProb == null ? 1 : data.langProb;
+    const letters = text.replace(/[^\p{L}\p{N}]/gu, '').length;
+    if (text && letters >= 2 && text !== asrLast && conf >= 0.6) {
+      asrLast = text;
+      aiOut.hidden = false;
+      aiOut.textContent += (aiOut.textContent ? '\n' : '') +
+        '[' + (data.language || '?') + ' ' + conf.toFixed(2) + '] ' + text;
+      aiOut.scrollTop = aiOut.scrollHeight;
+    }
   } catch (e) {
-    aiOut.textContent = 'ASR: ' + e.message + '\n\nНужен запуск через relay (node relay.js) и живой захват звука.';
+    aiOut.hidden = false;
+    aiOut.textContent += '\nASR: ' + e.message;
+    speechStop();
   } finally {
-    speechBtn.disabled = false;
+    asrBusy = false;
   }
 }
 
-speechBtn.addEventListener('click', transcribe);
+function speechLoop() {
+  if (!asrRunning) return;
+  asrOnce();
+  asrTimer = setTimeout(speechLoop, 10000);
+}
+
+function speechStop() {
+  asrRunning = false;
+  clearTimeout(asrTimer);
+  speechBtn.textContent = 'SPEECH';
+}
+
+speechBtn.addEventListener('click', () => {
+  if (asrRunning) {
+    speechStop();
+    return;
+  }
+  asrRunning = true;
+  asrLast = '';
+  speechBtn.textContent = 'STOP SPEECH';
+  aiOut.hidden = false;
+  speechLoop();
+});
 
 /* ---------- audio unlock ---------- */
 

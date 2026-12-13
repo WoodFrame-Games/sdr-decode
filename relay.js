@@ -135,12 +135,13 @@ function handleAsr(req, res) {
     child.on('close', (code) => {
       clearTimeout(timer);
       fs.unlink(tmp, () => {});
-      const lm = /auto-detected language:\s*([a-z]{2,3})/i.exec(err);
+      const lm = /auto-detected language:\s*([a-z]{2,3})\s*\(p\s*=\s*([0-9.]+)\)/i.exec(err);
       const text = out.split('\n').map((s) => s.trim()).filter(Boolean).join(' ');
       res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
       res.end(JSON.stringify({
         ok: code === 0,
         language: lm ? lm[1] : null,
+        langProb: lm ? Number(lm[2]) : null,
         text,
         ms: Date.now() - t0,
       }));
