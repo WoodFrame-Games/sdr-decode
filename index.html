@@ -25,15 +25,14 @@
     <div class="dec-body" id="decBody">
       <section class="iq-panel" id="iqPanel" hidden>
         <div class="wf-bar">
-          <span class="wf-freq" id="iqFreq">—</span>
           <span class="wf-info" id="iqInfo">KiwiSDR: не подключён</span>
-          <input id="iqHost" class="field tiny" list="iqHosts" value="kiwisdr.birdsnest.name:8073"
+          <input id="iqHost" class="field tiny" list="iqHosts" value="178.85.231.175:8073"
                  aria-label="KiwiSDR host" title="host:port">
           <datalist id="iqHosts">
-            <option value="kiwisdr.birdsnest.name:8073">Emsbüren, DE</option>
-            <option value="pa8ad-1.proxy.kiwisdr.com:8073">De Kiel, NL</option>
-            <option value="22098.proxy.kiwisdr.com:8073">Hünxe, DE</option>
-            <option value="dl5ycx.proxy.kiwisdr.com:8073">Senden, DE</option>
+            <option value="178.85.231.175:8073">Beilen, NL</option>
+            <option value="kiwisdr.serveftp.com:8073">Dortmund, DE</option>
+            <option value="sa4bna.hopto.org:8073">Arvika, SE</option>
+            <option value="da1vid.ipv64.net:8073">Dortmund, DE (2)</option>
           </datalist>
           <select id="iqMode" class="field tiny" aria-label="Демодулятор">
             <option value="am">AM</option>
@@ -43,10 +42,6 @@
           </select>
           <button class="btn small" id="iqConnect">CONNECT</button>
         </div>
-        <div class="wf-stage">
-          <canvas id="iqCanvas" width="1024" height="200"></canvas>
-        </div>
-        <canvas id="iqAxis" width="1024" height="26"></canvas>
       </section>
       <section class="wf-panel" id="wfPanel">
         <div class="wf-bar">

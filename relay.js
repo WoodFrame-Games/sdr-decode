@@ -560,7 +560,7 @@ function handleWfUpgrade(req, socket) {
 
 /* ---------- KiwiSDR IQ ---------- */
 
-const KIWI_DEFAULT_HOST = process.env.KIWI_HOST || 'kiwisdr.birdsnest.name';
+const KIWI_DEFAULT_HOST = process.env.KIWI_HOST || '178.85.231.175';
 const KIWI_DEFAULT_PORT = Number(process.env.KIWI_PORT || 8073);
 const kiwiResolved = new Map();
 
@@ -745,6 +745,134 @@ function handleKiwiUpgrade(req, socket) {
   });
 }
 
+/* KiwiSDR wideband waterfall (W/F): 1024 raw dBm bytes per row */
+
+function handleKiwiWfUpgrade(req, socket) {
+  socket.on('error', () => {});
+
+  const key = req.headers['sec-websocket-key'];
+  if (!key) { socket.destroy(); return; }
+
+  const accept = crypto.createHash('sha1')
+    .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+    .digest('base64');
+
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\n' +
+    'Upgrade: websocket\r\n' +
+    'Connection: Upgrade\r\n' +
+    'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n'
+  );
+
+  const qs = new URLSearchParams(req.url.split('?')[1] || '');
+  const host = String(qs.get('host') || KIWI_DEFAULT_HOST).slice(0, 200);
+  const port = Math.max(1, Math.min(65535, Math.floor(Number(qs.get('port')) || KIWI_DEFAULT_PORT)));
+  let zoom = Math.max(0, Math.min(14, Math.floor(Number(qs.get('zoom')) || 0)));
+  let cf = Math.max(0, Math.min(32000, Number(qs.get('cf')) || 10000));
+  let bandwidth = 30000;
+
+  let up = null;
+  let closed = false;
+  let setupDone = false;
+  let keepalive = null;
+  let clientBuf = Buffer.alloc(0);
+
+  const sendText = (s) => {
+    if (closed) return;
+    try { socket.write(wsFrame(Buffer.from(s), 1)); } catch (e) { closed = true; }
+  };
+  const sendMeta = () => sendText(JSON.stringify({ type: 'wf', zoom, cf, bandwidth }));
+
+  const applySetup = () => {
+    if (setupDone || !up) return;
+    setupDone = true;
+    try {
+      up.send('SET ident_user=sdr-decode');
+      up.send('SET wf_comp=0');
+      up.send('SET wf_speed=4');
+      up.send('SET maxdb=-10 mindb=-110');
+      up.send('SET zoom=' + zoom + ' cf=' + cf.toFixed(6));
+    } catch (e) { /* ignore */ }
+    sendMeta();
+  };
+
+  resolveKiwi(host, port, (target) => {
+    if (closed) return;
+    const ts = Math.floor(Date.now() / 1000);
+    try {
+      up = new WebSocket('ws://' + target.host + ':' + target.port + '/' + ts + '/W/F');
+    } catch (e) {
+      sendText(JSON.stringify({ type: 'status', text: 'kiwi wf: ' + e.message }));
+      socket.destroy();
+      return;
+    }
+    up.binaryType = 'arraybuffer';
+
+    up.onopen = () => {
+      try { up.send('SET auth t=kiwi p='); } catch (e) { /* ignore */ }
+      keepalive = setInterval(() => {
+        try { up.send('SET keepalive'); } catch (e) { /* ignore */ }
+      }, 5000);
+    };
+
+    up.onmessage = (ev) => {
+      if (typeof ev.data === 'string') return;
+      const p = Buffer.from(ev.data);
+      const tag = p.subarray(0, 3).toString();
+
+      if (tag === 'MSG') {
+        const text = p.subarray(4).toString('latin1');
+        const bw = /bandwidth=([0-9.]+)/.exec(text);
+        if (bw) bandwidth = parseFloat(bw[1]) / 1000;
+        if (/sample_rate=|wf_setup/.test(text)) applySetup();
+        return;
+      }
+      if (tag !== 'W/F' || p.length < 16 + 32) return;
+
+      const row = p.subarray(16, 16 + 1024);
+      if (row.length !== 1024) return;
+      if (!closed) {
+        try { socket.write(wsFrame(row, 2)); } catch (e) { closed = true; }
+      }
+    };
+
+    up.onclose = () => {
+      if (keepalive) { clearInterval(keepalive); keepalive = null; }
+      if (!closed) {
+        sendText(JSON.stringify({ type: 'status', text: 'kiwi wf: соединение закрыто' }));
+        try { socket.end(wsFrame(Buffer.from('kiwi wf closed'), 8)); } catch (e) { /* ignore */ }
+        socket.destroy();
+      }
+    };
+    up.onerror = () => { /* close reports */ };
+  });
+
+  socket.on('data', (chunk) => {
+    clientBuf = Buffer.concat([clientBuf, chunk]);
+    if (clientBuf.length > 4096) clientBuf = clientBuf.subarray(clientBuf.length - 4096);
+    const [frames, rest] = wsParseClient(clientBuf);
+    clientBuf = rest;
+    for (const f of frames) {
+      if (f.opcode !== 1) continue;
+      let msg;
+      try { msg = JSON.parse(f.payload.toString()); } catch (e) { continue; }
+      if (!msg) continue;
+      if (Number.isFinite(msg.zoom)) zoom = Math.max(0, Math.min(14, Math.floor(msg.zoom)));
+      if (Number.isFinite(msg.cf)) cf = Math.max(0, Math.min(32000, msg.cf));
+      if (up && up.readyState === 1) {
+        try { up.send('SET zoom=' + zoom + ' cf=' + cf.toFixed(6)); } catch (e) { /* ignore */ }
+      }
+      sendMeta();
+    }
+  });
+
+  socket.on('close', () => {
+    closed = true;
+    if (keepalive) { clearInterval(keepalive); keepalive = null; }
+    if (up) { try { up.close(); } catch (e) { /* ignore */ } }
+  });
+}
+
 /* ---------- server ---------- */
 
 const server = http.createServer((req, res) => {
@@ -789,6 +917,10 @@ server.on('upgrade', (req, socket) => {
   }
   if (req.url === '/kiwi' || req.url.startsWith('/kiwi?')) {
     handleKiwiUpgrade(req, socket);
+    return;
+  }
+  if (req.url === '/kiwi/wf' || req.url.startsWith('/kiwi/wf?')) {
+    handleKiwiWfUpgrade(req, socket);
     return;
   }
 

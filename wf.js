@@ -59,6 +59,13 @@
 
   let bgSock = null;
   let fgSock = null;
+  let kiwiSock = null;
+  let sourceType = 'websdr';
+  let kiwiHost = 'kiwisdr.birdsnest.name';
+  let kiwiPort = 8073;
+  let kiwiMeta = { zoom: 0, cf: 10000, bandwidth: 30000 };
+  const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null };
+  let kiwiTries = 0;
   let running = false;
   let ready = false;
   let rows = 0;
@@ -71,6 +78,7 @@
   let axisDrag = null;
   let sendTimer = null;
   let inited = false;
+  let anim = null;
 
   let lastRedraw = 0;
   let redrawTimer = null;
@@ -141,11 +149,73 @@
   }
 
   function state() {
+    if (anim) return animState();
     return viewState(want);
+  }
+
+  function animState() {
+    const b = bandInfo();
+    if (!b) return null;
+    const zoom = anim.z;
+    const baseSpan = (sourceType === 'kiwi' ? kiwiMeta.bandwidth : b.samplerate) / Math.pow(2, zoom);
+    const half = baseSpan / 2;
+    const center = sourceType === 'kiwi'
+      ? Math.max(half, Math.min(kiwiMeta.bandwidth - half, anim.c))
+      : anim.c;
+    const span = baseSpan;
+    if (sourceType === 'kiwi') {
+      const raw = root.IQ && root.IQ.running ? root.IQ.freq : center;
+      return {
+        band: 0, zoom, cf: center, maxzoom: 14, samplerate: kiwiMeta.bandwidth,
+        center, span, freq: raw, raw,
+        mode: root.IQ && root.IQ.mode ? root.IQ.mode.toUpperCase() : mode,
+        lo: -6, hi: 6, base: null,
+      };
+    }
+    return {
+      band: b.band,
+      zoom,
+      start: 0,
+      maxzoom: b.maxzoom,
+      samplerate: b.samplerate,
+      center,
+      span,
+      freq: b.freq,
+      raw: b.raw,
+      mode: b.mode,
+      lo: b.lo,
+      hi: b.hi,
+      base: b,
+    };
   }
 
   function viewState(v) {
     const b = bandInfo();
+
+    if (sourceType === 'kiwi') {
+      if (!b) return null;
+      const zoom = Math.max(0, Math.min(14, v.zoom));
+      const span = kiwiMeta.bandwidth / Math.pow(2, zoom);
+      const half = span / 2;
+      const cf = Math.max(half, Math.min(kiwiMeta.bandwidth - half, Number.isFinite(v.cf) ? v.cf : kiwiMeta.cf));
+      const raw = root.IQ && root.IQ.running ? root.IQ.freq : cf;
+      return {
+        band: 0,
+        zoom,
+        cf,
+        maxzoom: 14,
+        samplerate: kiwiMeta.bandwidth,
+        center: cf,
+        span,
+        freq: raw,
+        raw,
+        mode: root.IQ && root.IQ.mode ? root.IQ.mode.toUpperCase() : mode,
+        lo: -6,
+        hi: 6,
+        base: null,
+      };
+    }
+
     if (!b) return null;
     const zoom = Math.max(0, Math.min(b.maxzoom, v.zoom));
     const win = windowFor(b, zoom, v.start);
@@ -378,13 +448,15 @@
     ga.fillStyle = '#ffff00';
     ga.fillRect(Math.round(passLeft), MARK_Y + 2, width, 1);
 
-    if (hoverEdge === 'lo' && imgLowerHover) ga.drawImage(imgLowerHover, Math.round(passLeft) - imgLowerHover.width, MARK_Y);
-    else if (imgLower) ga.drawImage(imgLower, Math.round(passLeft) - imgLower.width, MARK_Y);
-    else grip(ga, passLeft, -1);
+    if (sourceType !== 'kiwi') {
+      if (hoverEdge === 'lo' && imgLowerHover) ga.drawImage(imgLowerHover, Math.round(passLeft) - imgLowerHover.width, MARK_Y);
+      else if (imgLower) ga.drawImage(imgLower, Math.round(passLeft) - imgLower.width, MARK_Y);
+      else grip(ga, passLeft, -1);
 
-    if (hoverEdge === 'hi' && imgUpperHover) ga.drawImage(imgUpperHover, Math.round(passRight), MARK_Y);
-    else if (imgUpper) ga.drawImage(imgUpper, Math.round(passRight), MARK_Y);
-    else grip(ga, passRight, 1);
+      if (hoverEdge === 'hi' && imgUpperHover) ga.drawImage(imgUpperHover, Math.round(passRight), MARK_Y);
+      else if (imgUpper) ga.drawImage(imgUpper, Math.round(passRight), MARK_Y);
+      else grip(ga, passRight, 1);
+    }
 
     if (imgCarrier) {
       ga.drawImage(imgCarrier, Math.round(cx), MARK_Y);
@@ -423,6 +495,17 @@
   /* ---------- receiver actions ---------- */
 
   function tune(freq) {
+    if (sourceType === 'kiwi') {
+      if (root.IQ) root.IQ.setFreq(freq);
+      /* the IQ window is centred on the tuned frequency */
+      if (running) {
+        want = { zoom: want.zoom, cf: freq };
+        sendView();
+        scheduleRedraw();
+        syncReadout();
+      }
+      return;
+    }
     try {
       const w = receiver();
       const e = w && w.bi && w.bi[w.band];
@@ -453,16 +536,28 @@
   }
 
   function setMode(m) {
+    if (sourceType === 'kiwi') {
+      if (root.IQ) root.IQ.setMode(m.toLowerCase());
+      mode = m;
+      drawAxis(state());
+      updateReadout(state());
+      return;
+    }
     try { receiver().set_mode(m); } catch (e) { /* no receiver */ }
     mode = m;
   }
 
   /* ---------- view ---------- */
 
-  function setView(zoom, start) {
+  function setView(zoom, param) {
     if (!running) return;
-    if (zoom === want.zoom && start === want.start) return;
-    want = { zoom, start };
+    if (sourceType === 'kiwi') {
+      if (zoom === want.zoom && param === want.cf) return;
+      want = { zoom, cf: param };
+    } else {
+      if (zoom === want.zoom && param === want.start) return;
+      want = { zoom, start: param };
+    }
     if (sendTimer) clearTimeout(sendTimer);
     sendTimer = setTimeout(() => {
       sendTimer = null;
@@ -471,8 +566,30 @@
     scheduleRedraw();
   }
 
+  function viewCenter() {
+    const st = state();
+    return st ? st.center : 0;
+  }
+
+  function setCenter(zoom, center) {
+    if (sourceType === 'kiwi') {
+      const half = kiwiMeta.bandwidth / Math.pow(2, zoom) / 2;
+      const cf = Math.max(half, Math.min(kiwiMeta.bandwidth - half, center));
+      setView(zoom, cf);
+      return;
+    }
+    const b = bandInfo();
+    if (!b) return;
+    setView(zoom, startFor(b, zoom, center));
+  }
+
   function zoomFull() {
-    setView(0, 0);
+    if (sourceType === 'kiwi') {
+      const f = root.IQ && root.IQ.running ? root.IQ.freq : want.cf;
+      setView(0, f);
+    } else {
+      setView(0, 0);
+    }
     syncReadout();
   }
 
@@ -483,7 +600,7 @@
     let zoom = 0;
     while (zoom < st.maxzoom && st.samplerate / Math.pow(2, zoom) > width * 1.6) zoom++;
     const center = (band.min + band.max) / 2;
-    setView(zoom, startFor(st.base, zoom, center));
+    setCenter(zoom, center);
     tune(center);
   }
 
@@ -560,6 +677,11 @@
   }
 
   function sendView() {
+    if (sourceType === 'kiwi') {
+      if (!kiwiSock || kiwiSock.readyState !== 1) return;
+      try { kiwiSock.send(JSON.stringify({ zoom: want.zoom, cf: want.cf })); } catch (e) { /* closing */ }
+      return;
+    }
     if (!fgSock || fgSock.readyState !== 1) return;
     try {
       fgSock.send(JSON.stringify({ zoom: want.zoom, start: want.start }));
@@ -567,25 +689,150 @@
   }
 
   function sync() {
-    if (!running) return;
-    const b = bandInfo();
-
-    /* station switched band: adopt its own zoom/start once */
-    if (b && b.band !== lastBand) {
-      lastBand = b.band;
-      mode = b.mode;
-      if (b.zoom !== view.zoom || b.start !== view.start) {
-        view = { zoom: b.zoom, start: b.start };
-        fgView = { zoom: b.zoom, start: b.start };
-        want = { zoom: b.zoom, start: b.start };
-        sendView();
-        scheduleRedraw();
+    if (!running) { syncRunning = false; return; }
+    if (sourceType !== 'kiwi') {
+      const b = bandInfo();
+      /* station switched band: adopt its own zoom/start once */
+      if (b && b.band !== lastBand) {
+        lastBand = b.band;
+        mode = b.mode;
+        if (b.zoom !== view.zoom || b.start !== view.start) {
+          view = { zoom: b.zoom, start: b.start };
+          fgView = { zoom: b.zoom, start: b.start };
+          want = { zoom: b.zoom, start: b.start };
+          sendView();
+          scheduleRedraw();
+        }
       }
     }
-
     syncReadout();
     setTimeout(sync, 700);
   }
+
+  /* ---------- KiwiSDR wideband waterfall ---------- */
+
+  function openKiwiWf() {
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const url = proto + location.host + '/kiwi/wf?host=' + encodeURIComponent(kiwiHost) +
+      '&port=' + kiwiPort + '&zoom=' + want.zoom + '&cf=' + want.cf.toFixed(3);
+    const sock = new WebSocket(url);
+    sock.binaryType = 'arraybuffer';
+    kiwiSock = sock;
+    kiwiDebug.state = 'connecting';
+
+    sock.onopen = () => { kiwiDebug.state = 'open'; };
+    sock.onerror = () => { kiwiDebug.state = 'error'; };
+
+    sock.onmessage = (e) => {
+      if (typeof e.data === 'string') {
+        try {
+          const m = JSON.parse(e.data);
+          if (m && m.type === 'wf') {
+            kiwiDebug.meta++;
+            kiwiTries = 0;
+            kiwiMeta.bandwidth = m.bandwidth || kiwiMeta.bandwidth;
+            kiwiMeta.cf = m.cf;
+            kiwiMeta.zoom = m.zoom;
+            scheduleRedraw();
+            syncReadout();
+          }
+        } catch (err) { kiwiDebug.err = String(err); }
+        return;
+      }
+
+      try {
+        const raw = new Uint8Array(e.data);
+        if (raw.length !== DATA) { kiwiDebug.err = 'len ' + raw.length; return; }
+        const st = state();
+        if (!st) { kiwiDebug.err = 'no state'; return; }
+
+        /* Kiwi rows are dBm bytes; map them to the palette range */
+        const b = new Uint8Array(DATA);
+        for (let i = 0; i < DATA; i++) {
+          const dbm = raw[i] - 255;
+          let v = Math.round((dbm + 120) / 90 * 255);
+          b[i] = v < 0 ? 0 : v > 255 ? 255 : v;
+        }
+        bgRows.push({
+          t: Date.now(),
+          b,
+          lo: st.center - st.span / 2,
+          span: st.span,
+        });
+        if (bgRows.length > MAX_ROWS) bgRows.shift();
+        kiwiDebug.rows++;
+        kiwiTries = 0;
+      } catch (err) { kiwiDebug.err = String(err); }
+    };
+
+    sock.onclose = () => {
+      kiwiDebug.state = 'closed';
+      if (!running || sourceType !== 'kiwi') return;
+      const wait = Math.min(8000, 1500 * Math.pow(2, kiwiTries++));
+      setTimeout(() => {
+        if (running && sourceType === 'kiwi') kiwiSock = openKiwiWf();
+      }, wait);
+    };
+
+    return sock;
+  }
+
+  function closeStreams() {
+    for (const s of [bgSock, fgSock, kiwiSock]) {
+      if (s) { try { s.close(); } catch (e) { /* ignore */ } }
+    }
+    bgSock = null;
+    fgSock = null;
+    kiwiSock = null;
+    if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
+    if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
+    if (redrawTimer) { clearTimeout(redrawTimer); redrawTimer = null; }
+  }
+
+  function setSource(type, info, force) {
+    if (!g) return;
+    const same = type === sourceType && running;
+    sourceType = type;
+    if (info) {
+      if (info.host) kiwiHost = info.host;
+      if (info.port) kiwiPort = Number(info.port) || kiwiPort;
+    }
+    if (same && !force) return;
+
+    closeStreams();
+    bgRows.length = 0;
+    fgRows.length = 0;
+    rows = 0;
+    lastBand = null;
+    lastAppendedData = 0;
+    g.fillStyle = '#0b0805';
+    g.fillRect(0, 0, RW, H);
+
+    running = true;
+    if (type === 'kiwi') {
+      const f = root.IQ && root.IQ.running ? root.IQ.freq : 10000;
+      want = { zoom: 0, cf: f };
+      view = { zoom: 0, cf: f };
+      kiwiSock = openKiwiWf();
+    } else {
+      const b = bandInfo();
+      view = b ? { zoom: b.zoom, start: b.start } : { zoom: 0, start: 0 };
+      fgView = { zoom: view.zoom, start: view.start };
+      want = { zoom: view.zoom, start: view.start };
+      bgSock = openStream('bg');
+      fgSock = openStream('fg');
+    }
+    tick();
+    startSync();
+  }
+
+  function startSync() {
+    if (syncRunning) return;
+    syncRunning = true;
+    sync();
+  }
+
+  let syncRunning = false;
 
   /* ---------- input ---------- */
 
@@ -604,8 +851,9 @@
     const x = ((clientX - r.left) / r.width) * AXIS_W;
     const y = ((clientY - r.top) / r.height) * AXIS;
 
-    /* the receiver's markers only exist inside their 18px strip */
+    /* markers only respond inside their 18px strip */
     if (y < MARK_Y || y > MARK_Y + MARK_H) return 'tune';
+    if (sourceType === 'kiwi') return 'bar';
 
     const ppk = st.span / AXIS_W;
     const startPx = Math.round(st.lo / ppk);
@@ -652,9 +900,10 @@
         drag.base = st.base;
       }
     }
-    if (!drag.base || !drag.span) return;
+    if (!drag.base && sourceType !== 'kiwi') return;
+    if (!drag.span) return;
     const perPixel = drag.span / drag.width;
-    setView(drag.zoom, startFor(drag.base, drag.zoom, drag.center - dx * perPixel));
+    setCenter(drag.zoom, drag.center - dx * perPixel);
   }
 
   function onPointerUp(e) {
@@ -678,26 +927,70 @@
     const st = state();
     const anchor = freqAtX(e.clientX, canvas);
     if (!st || anchor == null) return;
-    const z = Math.max(0, Math.min(st.maxzoom, st.zoom + (e.deltaY < 0 ? 1 : -1)));
-    if (z === st.zoom) return;
-    setView(z, startFor(st.base, z, anchor));
+    const dir = e.deltaY < 0 ? 1 : -1;
+    smoothZoom(Math.round(st.zoom) + dir, anchor);
   }
 
   function zoomBy(dir) {
     const st = state();
     if (!st) return;
-    const z = Math.max(0, Math.min(st.maxzoom, st.zoom + dir));
-    if (z === st.zoom) return;
     const lo = st.center - st.span / 2;
     const hi = st.center + st.span / 2;
     const anchor = st.freq > lo && st.freq < hi ? st.freq : st.center;
-    setView(z, startFor(st.base, z, anchor));
+    smoothZoom(Math.round(st.zoom) + dir, anchor);
   }
 
   function panBy(dir) {
     const st = state();
     if (!st) return;
-    setView(st.zoom, startFor(st.base, st.zoom, st.center + dir * st.span * 0.5));
+    setCenter(st.zoom, st.center + dir * st.span * 0.5);
+  }
+
+  /* animated zoom: the picture eases to the new scale instead of jumping */
+  function smoothZoom(z1, anchor) {
+    const st = state();
+    if (!st) return;
+    z1 = Math.max(0, Math.min(st.maxzoom, z1));
+    const z0 = anim ? anim.z : st.zoom;
+    const c0 = anim ? anim.c : st.center;
+    if (z1 === z0) return;
+
+    const base = st.samplerate;
+    const span0 = base / Math.pow(2, z0);
+    const frac = (anchor - (c0 - span0 / 2)) / span0;
+    const span1 = base / Math.pow(2, z1);
+    const c1 = anchor - (frac - 0.5) * span1;
+
+    const a = { z0, c0, z1, c1, z: z0, c: c0, t0: null, last: 0 };
+    anim = a;
+
+    const finish = () => {
+      if (anim !== a) return;
+      anim = null;
+      setCenter(a.z1, a.c1);
+    };
+    const guard = setTimeout(finish, 280);
+
+    const step = (t) => {
+      if (anim !== a) return;
+      if (a.t0 == null) a.t0 = t;
+      const k = Math.min(1, (t - a.t0) / 180);
+      const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
+      a.z = a.z0 + (a.z1 - a.z0) * e;
+      a.c = a.c0 + (a.c1 - a.c0) * e;
+      if (t - a.last > 30 || k === 1) {
+        a.last = t;
+        renderAll();
+        syncReadout();
+      }
+      if (k < 1) {
+        root.requestAnimationFrame(step);
+      } else {
+        clearTimeout(guard);
+        finish();
+      }
+    };
+    root.requestAnimationFrame(step);
   }
 
   function onAxisDown(e) {
@@ -848,35 +1141,22 @@
       inited = true;
     }
 
-    running = true;
+    running = false;
     rows = 0;
     lastBand = null;
     lastAppendedData = 0;
+    if (!inited) inited = true;
 
     const b = bandInfo();
-    view = b ? { zoom: b.zoom, start: b.start } : { zoom: 0, start: 0 };
-    fgView = { zoom: view.zoom, start: view.start };
-    want = { zoom: view.zoom, start: view.start };
     if (b) mode = b.mode;
-    lastBand = b ? b.band : null;
-
-    bgSock = openStream('bg');
-    fgSock = openStream('fg');
-    tick();
-    sync();
+    setSource('websdr');
   }
 
   function stop() {
     running = false;
     ready = false;
-    if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
-    if (redrawTimer) { clearTimeout(redrawTimer); redrawTimer = null; }
-    if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
-    for (const sock of [bgSock, fgSock]) {
-      if (sock) { try { sock.close(); } catch (e) { /* ignore */ } }
-    }
-    bgSock = null;
-    fgSock = null;
+    syncRunning = false;
+    closeStreams();
   }
 
   function clear() {
@@ -890,11 +1170,12 @@
   }
 
   root.WF = {
-    start, stop, clear, zoomFull, setMode, showBand,
+    start, stop, clear, zoomFull, setMode, showBand, setSource,
     get ready() { return ready; },
-    get view() { return { zoom: want.zoom, start: want.start, rows, ws: !!(bgSock && fgSock) }; },
+    get view() { return { zoom: want.zoom, start: want.start, cf: want.cf, rows, source: sourceType, ws: !!(bgSock && fgSock) || !!kiwiSock }; },
     get layers() { return { bg: bgRows.length, fg: fgRows.length }; },
     get renderMs() { return +lastRenderMs.toFixed(1); },
+    get debug() { return Object.assign({}, kiwiDebug, { source: sourceType }); },
   };
 
 })(typeof window !== 'undefined' ? window : globalThis);

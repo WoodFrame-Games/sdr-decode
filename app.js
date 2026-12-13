@@ -1087,26 +1087,29 @@ const iqConnect = document.getElementById('iqConnect');
 
 let source = 'websdr';
 
-function setSource(next) {
-  if (next === source) return;
+function setSource(next, force) {
+  if (next === source && !force) return;
   source = next;
   srcWebsdr.classList.toggle('active', source === 'websdr');
   srcKiwi.classList.toggle('active', source === 'kiwi');
-  wfPanel.hidden = source !== 'websdr';
   iqPanel.hidden = source !== 'kiwi';
   stopLive();
 
+  const hostEl = document.getElementById('iqHost');
+  const parts = hostEl && hostEl.value ? hostEl.value.trim().split(':') : [];
+  const kiwi = { host: parts[0] || '178.85.231.175', port: Number(parts[1]) || 8073 };
+
   if (source === 'kiwi') {
-    if (wfStarted && window.WF) WF.stop();
     try { sdrFrame.contentWindow.postMessage({ type: 'sdr-audio', on: false }, '*'); } catch (e) { /* ignore */ }
     if (window.IQ) {
       IQ.setMute(!sdrSoundOn);
       IQ.start();
     }
+    if (window.WF) WF.setSource('kiwi', kiwi, force);
     decMeta.textContent = 'KIWI · IQ 12 кГц';
   } else {
     if (window.IQ) IQ.stop();
-    if (window.WF) { wfStarted = true; WF.start(); }
+    if (window.WF) WF.setSource('websdr');
     sendSdrAudio();
     decMeta.textContent = 'WAV или LIVE';
   }
@@ -1119,6 +1122,11 @@ if (iqConnect) {
     if (!window.IQ) return;
     IQ.setMute(!sdrSoundOn);
     IQ.start();
+    if (window.WF) {
+      const hostEl = document.getElementById('iqHost');
+      const parts = hostEl && hostEl.value ? hostEl.value.trim().split(':') : [];
+      WF.setSource('kiwi', { host: parts[0] || '178.85.231.175', port: Number(parts[1]) || 8073 }, true);
+    }
   });
 }
 

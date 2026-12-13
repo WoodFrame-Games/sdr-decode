@@ -398,16 +398,17 @@
     infoEl = root.document.getElementById('iqInfo');
     hostEl = root.document.getElementById('iqHost');
     modeEl = root.document.getElementById('iqMode');
-    if (!canvas || !axis) return;
 
     if (!inited) {
-      g = canvas.getContext('2d');
-      ga = axis.getContext('2d');
-      lut = buildLut();
-      g.fillStyle = '#0b0805';
-      g.fillRect(0, 0, WIDTH, H);
-      drawAxis();
-      setupInput();
+      if (canvas && axis) {
+        g = canvas.getContext('2d');
+        ga = axis.getContext('2d');
+        lut = buildLut();
+        g.fillStyle = '#0b0805';
+        g.fillRect(0, 0, WIDTH, H);
+        drawAxis();
+        setupInput();
+      }
       if (modeEl) modeEl.addEventListener('change', () => { mode = modeEl.value; drawAxis(); });
       inited = true;
     }
@@ -434,6 +435,9 @@
     setFreq,
     get freq() { return freq; },
     get rate() { return ctx ? ctx.sampleRate : 48000; },
+    get mode() { return mode; },
+    get host() { return host; },
+    get port() { return port; },
     get running() { return connected; },
   };
 
