@@ -9,7 +9,8 @@
 
   const WIDTH = 1024;
   const H = 160;
-  const AXIS = 24;
+  const AXIS = 30;
+  const STRIP = 18;          /* marker strip height, like the receiver's scale */
 
   const BANDS = [
     { label: '49m', min: 5900, max: 6200 },
@@ -26,10 +27,8 @@
 
   let canvas = null;
   let axis = null;
-  let needle = null;
   let g = null;
   let ga = null;
-  let gn = null;
   let info = null;
   let freqEl = null;
   let bandRow = null;
@@ -74,6 +73,9 @@
         zoom: e.zoom,
         start: e.start,
         mode: w.mode,
+        lo: w.lo,
+        hi: w.hi,
+        raw: w.freq,
         freq: typeof w.nominalfreq === 'function' ? w.nominalfreq() : w.freq,
       };
     } catch (e) {
@@ -116,7 +118,10 @@
       center: win.center,
       span: win.span,
       freq: b.freq,
+      raw: b.raw,
       mode: b.mode,
+      lo: b.lo,
+      hi: b.hi,
       base: b,
     };
   }
@@ -142,11 +147,12 @@
 
   function paintRow(row) {
     if (!g) return;
-    g.drawImage(canvas, 0, 0, WIDTH, H - 1, 0, 1, WIDTH, H - 1);
+    /* newest row at the bottom edge: history moves up */
+    g.drawImage(canvas, 0, 1, WIDTH, H - 1, 0, 0, WIDTH, H - 1);
     const img = g.createImageData(WIDTH, 1);
     const px = new Uint32Array(img.data.buffer);
     for (let i = 0; i < WIDTH; i++) px[i] = lut[row[i] & 0xff];
-    g.putImageData(img, 0, 0);
+    g.putImageData(img, 0, H - 1);
     rows++;
   }
 
@@ -164,13 +170,13 @@
     ga.textBaseline = 'middle';
     ga.textAlign = 'center';
 
-    if (!st) return;
+    if (!st || !st.span) return;
 
     const lo = st.center - st.span / 2;
     const hi = st.center + st.span / 2;
-    const raw = (hi - lo) / 8;
-    const pow = Math.pow(10, Math.floor(Math.log10(raw)));
-    const norm = raw / pow;
+    const rawSpan = (hi - lo) / 8;
+    const pow = Math.pow(10, Math.floor(Math.log10(rawSpan)));
+    const norm = rawSpan / pow;
     const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * pow;
     const first = Math.ceil(lo / step) * step;
 
@@ -180,27 +186,47 @@
     for (let f = first; f <= hi; f += step) {
       const x = ((f - lo) / (hi - lo)) * WIDTH;
       ga.beginPath();
-      ga.moveTo(x, 0);
-      ga.lineTo(x, 6);
+      ga.moveTo(x, AXIS - 10);
+      ga.lineTo(x, AXIS - 4);
       ga.stroke();
       const label = st.span > 2000 ? (f / 1000).toFixed(1) : f.toFixed(0);
-      ga.fillText(label, Math.max(18, Math.min(WIDTH - 18, x)), 15);
+      ga.fillText(label, Math.max(18, Math.min(WIDTH - 18, x)), AXIS - 14);
+    }
+
+    /* markers live in the strip just under the waterfall, like the receiver's
+       own scale: yellow passband line, yellow carrier line, edge arrows */
+    const xOf = (f) => ((f - lo) / st.span) * WIDTH;
+    const xl = xOf(st.raw + st.lo);
+    const xh = xOf(st.raw + st.hi);
+    const left = Math.min(xl, xh);
+    const right = Math.max(xl, xh);
+
+    if (right >= 0 && left <= WIDTH && right - left >= 0.5) {
+      const y = 2;
+      ga.fillStyle = 'rgba(248, 252, 0, .9)';
+      ga.fillRect(left, y, Math.max(1, right - left), 1);
+
+      grip(ga, left, -1);
+      grip(ga, right, 1);
+    }
+
+    const xa = Math.round(xOf(st.raw));
+    if (xa >= -3 && xa <= WIDTH + 3) {
+      ga.fillStyle = 'rgba(248, 252, 0, .95)';
+      ga.fillRect(xa, 0, 1, STRIP);
     }
   }
 
-  function drawNeedle(st) {
-    if (!gn) return;
-    gn.clearRect(0, 0, WIDTH, H);
-    if (!st) return;
-    const frac = (st.freq - (st.center - st.span / 2)) / st.span;
-    if (frac < 0 || frac > 1) return;
-    const x = Math.round(frac * WIDTH);
-    gn.strokeStyle = 'rgba(255, 60, 60, .9)';
-    gn.lineWidth = 1;
-    gn.beginPath();
-    gn.moveTo(x + 0.5, 0);
-    gn.lineTo(x + 0.5, H);
-    gn.stroke();
+  /* small arrow-shaped grab handle on a passband edge */
+  function grip(ctx, x, dir) {
+    const y = 10;
+    ctx.fillStyle = 'rgba(248, 252, 0, .95)';
+    ctx.beginPath();
+    ctx.moveTo(x, y - 7);
+    ctx.lineTo(x, y + 7);
+    ctx.lineTo(x + dir * 8, y);
+    ctx.closePath();
+    ctx.fill();
   }
 
   function updateReadout(st) {
@@ -221,7 +247,33 @@
   /* ---------- receiver actions ---------- */
 
   function tune(freq) {
-    try { receiver().setfreqb(freq); } catch (e) { /* no receiver */ }
+    try {
+      const w = receiver();
+      const e = w && w.bi && w.bi[w.band];
+      if (!w) return;
+      if (e && (freq < e.centerfreq - e.samplerate / 2 || freq > e.centerfreq + e.samplerate / 2)) {
+        w.setfreqb(freq);
+        return;
+      }
+      w.setfreq(freq);
+    } catch (err) { /* no receiver */ }
+  }
+
+  /* filter edges are offsets from the carrier, in kHz */
+  function setFilter(lo, hi) {
+    try {
+      const w = receiver();
+      if (!w) return;
+      const width = hi - lo;
+      if (width < 0.02 || width > 40) return;
+      if (typeof w.updbw === 'function') {
+        w.lo = lo;
+        w.hi = hi;
+        w.updbw();
+      } else {
+        w.setmf(w.mode, lo, hi);
+      }
+    } catch (err) { /* no receiver */ }
   }
 
   function setMode(m) {
@@ -262,7 +314,6 @@
   function syncReadout() {
     const st = state();
     drawAxis(st);
-    drawNeedle(st);
     updateReadout(st);
   }
 
@@ -318,13 +369,41 @@
 
   /* ---------- input ---------- */
 
-  function freqAtX(clientX) {
+  function axisX(clientX) {
+    if (!axis) return 0;
+    const r = axis.getBoundingClientRect();
+    return ((clientX - r.left) / r.width) * WIDTH;
+  }
+
+  function xOfFreq(freq, st) {
+    return ((freq - (st.center - st.span / 2)) / st.span) * WIDTH;
+  }
+
+  function freqAtX(clientX, el) {
     const st = state();
-    if (!st || !canvas) return null;
-    const r = canvas.getBoundingClientRect();
+    if (!st || !el) return null;
+    const r = el.getBoundingClientRect();
     const frac = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
     return st.center - st.span / 2 + frac * st.span;
   }
+
+  /* which part of the scale strip is under the pointer */
+  function axisHit(clientX) {
+    const st = state();
+    if (!st || !axis) return 'tune';
+    const x = axisX(clientX);
+    const xl = xOfFreq(st.raw + st.lo, st);
+    const xh = xOfFreq(st.raw + st.hi, st);
+    const left = Math.min(xl, xh);
+    const right = Math.max(xl, xh);
+    if (right - left >= 12) {
+      if (Math.abs(x - left) <= 7) return 'lo';
+      if (Math.abs(x - right) <= 7) return 'hi';
+    }
+    return 'tune';
+  }
+
+  /* ---------- waterfall: drag pans the view, click tunes ---------- */
 
   function onPointerDown(e) {
     if (!canvas) return;
@@ -358,27 +437,102 @@
     }
     if (!drag.base || !drag.span) return;
     const perPixel = drag.span / drag.width;
-    const center = drag.center - dx * perPixel;
-    setView(drag.zoom, startFor(drag.base, drag.zoom, center));
+    setView(drag.zoom, startFor(drag.base, drag.zoom, drag.center - dx * perPixel));
+    syncReadout();
   }
 
   function onPointerUp(e) {
     if (!drag) return;
     const moved = drag.moved;
-    const freq = freqAtX(e.clientX);
     drag = null;
-    if (!moved && freq != null) tune(freq);
+    if (!moved) {
+      const freq = freqAtX(e.clientX, canvas);
+      if (freq != null) { tune(freq); syncReadout(); }
+    }
+  }
+
+  function onHover() {
+    if (drag || !canvas) return;
+    canvas.style.cursor = 'grab';
   }
 
   function onWheel(e) {
     if (!canvas) return;
     e.preventDefault();
     const st = state();
-    const anchor = freqAtX(e.clientX);
+    const anchor = freqAtX(e.clientX, canvas);
     if (!st || anchor == null) return;
     const z = Math.max(0, Math.min(st.maxzoom, st.zoom + (e.deltaY < 0 ? 1 : -1)));
     if (z === st.zoom) return;
     setView(z, startFor(st.base, z, anchor));
+    syncReadout();
+  }
+
+  /* ---------- scale strip: click/drag tunes, arrows stretch the filter ---------- */
+
+  let axisDrag = null;
+
+  function onAxisDown(e) {
+    const st = state();
+    if (!st || !axis) return;
+    try { axis.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
+    const r = axis.getBoundingClientRect();
+    axisDrag = {
+      hit: axisHit(e.clientX),
+      startX: e.clientX,
+      span: st.span,
+      lo0: st.lo,
+      hi0: st.hi,
+      width: r.width || 1,
+    };
+    if (axisDrag.hit === 'tune') tune(freqAtX(e.clientX, axis));
+    syncReadout();
+    e.preventDefault();
+  }
+
+  function onAxisMove(e) {
+    if (!axisDrag) return;
+    const pp = axisDrag.span / axisDrag.width;
+    const dx = e.clientX - axisDrag.startX;
+    if (axisDrag.hit === 'tune') tune(freqAtX(e.clientX, axis));
+    else if (axisDrag.hit === 'lo') setFilter(axisDrag.lo0 + dx * pp, axisDrag.hi0);
+    else setFilter(axisDrag.lo0, axisDrag.hi0 + dx * pp);
+    syncReadout();
+  }
+
+  function onAxisHover(e) {
+    if (!axisDrag) return;
+    const hit = axisHit(e.clientX);
+    axis.style.cursor = hit === 'lo' || hit === 'hi' ? 'ew-resize' : 'crosshair';
+  }
+
+  function onAxisWheel(e) {
+    if (!axis) return;
+    e.preventDefault();
+    const st = state();
+    if (!st) return;
+    const step = (st.span / 64) * (e.deltaY < 0 ? 1 : -1);
+    tune(st.raw + step);
+    syncReadout();
+  }
+
+  function zoomBy(dir) {
+    const st = state();
+    if (!st) return;
+    const z = Math.max(0, Math.min(st.maxzoom, st.zoom + dir));
+    if (z === st.zoom) return;
+    const lo = st.center - st.span / 2;
+    const hi = st.center + st.span / 2;
+    const anchor = st.freq > lo && st.freq < hi ? st.freq : st.center;
+    setView(z, startFor(st.base, z, anchor));
+    syncReadout();
+  }
+
+  function panBy(dir) {
+    const st = state();
+    if (!st) return;
+    setView(st.zoom, startFor(st.base, st.zoom, st.center + dir * st.span * 0.5));
+    syncReadout();
   }
 
   /* ---------- setup ---------- */
@@ -387,16 +541,14 @@
     if (running) return;
     canvas = root.document.getElementById('wfCanvas');
     axis = root.document.getElementById('wfAxis');
-    needle = root.document.getElementById('wfNeedle');
     info = root.document.getElementById('wfInfo');
     freqEl = root.document.getElementById('wfFreq');
     bandRow = root.document.getElementById('wfBands');
     modeRow = root.document.getElementById('wfModes');
-    if (!canvas || !axis || !needle) return;
+    if (!canvas || !axis) return;
 
     g = canvas.getContext('2d');
     ga = axis.getContext('2d');
-    gn = needle.getContext('2d');
     lut = buildLut();
 
     g.fillStyle = '#0b0805';
@@ -427,15 +579,33 @@
     }
 
     canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointermove', (e) => {
+      if (drag) onPointerMove(e);
+      else onHover(e);
+    });
     canvas.addEventListener('pointerup', onPointerUp);
     canvas.addEventListener('pointercancel', () => { drag = null; });
     canvas.addEventListener('wheel', onWheel, { passive: false });
 
+    axis.addEventListener('pointerdown', onAxisDown);
+    axis.addEventListener('pointermove', onAxisMove);
+    axis.addEventListener('pointerup', () => { axisDrag = null; });
+    axis.addEventListener('pointercancel', () => { axisDrag = null; });
+    axis.addEventListener('pointermove', (e) => { if (!axisDrag) onAxisHover(e); });
+    axis.addEventListener('wheel', onAxisWheel, { passive: false });
+
     const fullBtn = root.document.getElementById('wfFull');
     const clearBtn = root.document.getElementById('wfClear');
+    const zIn = root.document.getElementById('wfZoomIn');
+    const zOut = root.document.getElementById('wfZoomOut');
+    const leftBtn = root.document.getElementById('wfLeft');
+    const rightBtn = root.document.getElementById('wfRight');
     if (fullBtn) fullBtn.addEventListener('click', zoomFull);
     if (clearBtn) clearBtn.addEventListener('click', clear);
+    if (zIn) zIn.addEventListener('click', () => zoomBy(1));
+    if (zOut) zOut.addEventListener('click', () => zoomBy(-1));
+    if (leftBtn) leftBtn.addEventListener('click', () => panBy(-1));
+    if (rightBtn) rightBtn.addEventListener('click', () => panBy(1));
 
     running = true;
     rows = 0;

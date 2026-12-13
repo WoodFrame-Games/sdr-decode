@@ -239,6 +239,11 @@ body {
   text-overflow: ellipsis;
 }
 
+.wf-ctls {
+  display: inline-flex;
+  gap: 3px;
+}
+
 .wf-stage {
   position: relative;
   height: 160px;
@@ -256,20 +261,13 @@ body {
 }
 #wfCanvas:active { cursor: grabbing; }
 
-#wfNeedle {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 160px;
-  pointer-events: none;
-  image-rendering: pixelated;
-}
-
 #wfAxis {
   display: block;
   width: 100%;
-  height: 24px;
+  height: 30px;
   image-rendering: pixelated;
+  cursor: crosshair;
+  touch-action: none;
 }
 
 .wf-row { gap: 6px; }

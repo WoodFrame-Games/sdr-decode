@@ -27,14 +27,19 @@
         <div class="wf-bar">
           <span class="wf-freq" id="wfFreq">—</span>
           <span class="wf-info" id="wfInfo">водопад: ждём поток</span>
+          <span class="wf-ctls">
+            <button class="btn small" id="wfLeft" title="Сдвинуть окно влево">◀</button>
+            <button class="btn small" id="wfRight" title="Сдвинуть окно вправо">▶</button>
+            <button class="btn small" id="wfZoomIn" title="Приблизить">+</button>
+            <button class="btn small" id="wfZoomOut" title="Отдалить">−</button>
+          </span>
           <button class="btn small" id="wfFull" title="Весь диапазон">FIT</button>
           <button class="btn small" id="wfClear">CLEAR</button>
         </div>
         <div class="wf-stage">
           <canvas id="wfCanvas" width="1024" height="160"></canvas>
-          <canvas id="wfNeedle" width="1024" height="160"></canvas>
         </div>
-        <canvas id="wfAxis" width="1024" height="24"></canvas>
+        <canvas id="wfAxis" width="1024" height="30"></canvas>
         <div class="dec-row wf-row">
           <span class="set-label">BAND</span>
           <span class="wf-bands" id="wfBands"></span>
