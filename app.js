@@ -991,11 +991,43 @@ function unlockSdrAudio() {
 document.addEventListener('pointerdown', unlockSdrAudio, true);
 document.addEventListener('keydown', unlockSdrAudio, true);
 
+/* the receiver page is tall; the waterfall sits near the bottom, so provide a
+   jump that also works after the user scrolls away */
+const wfJumpBtn = document.getElementById('wfJumpBtn');
+
+function jumpToWaterfall() {
+  try {
+    const w = sdrFrame.contentWindow;
+    const doc = w && w.document;
+    if (!doc) return;
+    const c = doc.getElementById('wf1canvas0');
+    if (!c) return;
+    const top = c.getBoundingClientRect().top + w.scrollY;
+    w.scrollTo(0, Math.max(0, top - 60));
+  } catch (e) { /* no receiver */ }
+}
+
+wfJumpBtn.addEventListener('click', jumpToWaterfall);
+
+/* one automatic jump when the receiver canvas appears */
+let autoJumped = false;
+function autoJump() {
+  if (autoJumped) return;
+  try {
+    const w = sdrFrame.contentWindow;
+    const doc = w && w.document;
+    if (!doc || !doc.getElementById('wf1canvas0')) return;
+    autoJumped = true;
+    jumpToWaterfall();
+  } catch (e) { /* no receiver */ }
+}
+
 /* ---------- receiver status ---------- */
 
 const sdrStatusEl = document.getElementById('sdrStatus');
 
 function updateSdrStatus() {
+  autoJump();
   try {
     const w = sdrFrame.contentWindow;
     const doc = w && w.document;
