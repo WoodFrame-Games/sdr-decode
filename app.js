@@ -754,11 +754,30 @@ function unlockSdrAudio() {
       vol.dispatchEvent(new Event('input'));
       vol.dispatchEvent(new Event('change'));
     }
+
+    sendSdrAudio();
   } catch (e) { /* cross-origin or no sdr */ }
 }
 
 document.addEventListener('pointerdown', unlockSdrAudio, true);
 document.addEventListener('keydown', unlockSdrAudio, true);
+
+/* ---------- receiver sound switch ---------- */
+
+const sdrSoundBtn = document.getElementById('sdrSoundBtn');
+let sdrSoundOn = true;
+
+function sendSdrAudio() {
+  try {
+    sdrFrame.contentWindow.postMessage({ type: 'sdr-audio', on: sdrSoundOn }, '*');
+  } catch (e) { /* no sdr */ }
+}
+
+sdrSoundBtn.addEventListener('click', () => {
+  sdrSoundOn = !sdrSoundOn;
+  sdrSoundBtn.classList.toggle('off', !sdrSoundOn);
+  sendSdrAudio();
+});
 
 /* ---------- receiver status ---------- */
 

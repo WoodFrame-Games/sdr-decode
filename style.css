@@ -268,6 +268,7 @@ body {
   color: #2a1a08;
   background: linear-gradient(#e2c98d, #b8934f 60%, #8a6a2f);
 }
+.pip-btn.off { opacity: .35; }
 
 .pip-body {
   height: min(560px, 62vh);
