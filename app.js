@@ -4,6 +4,10 @@
 
 const decoderSel = document.getElementById('decoderSel');
 const alphabetSel = document.getElementById('alphabetSel');
+const setTone = document.getElementById('setTone');
+const setUnit = document.getElementById('setUnit');
+const setBw = document.getElementById('setBw');
+const setShift = document.getElementById('setShift');
 const sdrFrame = document.getElementById('sdr');
 const fileInput = document.getElementById('fileInput');
 const liveBtn = document.getElementById('liveBtn');
@@ -16,7 +20,9 @@ const decBody = document.getElementById('decBody');
 const decArrow = document.getElementById('decArrow');
 
 function rttyRun(samples, fs, baud) {
-  const r = RTTY.decode(samples, fs, baud);
+  const sh = parseFloat(setShift.value);
+  const shifts = Number.isFinite(sh) && sh > 0 ? [sh] : undefined;
+  const r = RTTY.decode(samples, fs, baud, shifts);
   return {
     text: r.text,
     ratio: r.ratio,
@@ -29,7 +35,14 @@ const DECODERS = {
   cw: {
     name: 'CW',
     run: (samples, fs) => {
-      const r = CW.decode(samples, fs, undefined, alphabetSel.value);
+      const tone = parseFloat(setTone.value) || undefined;
+      const opts = {};
+      const unit = parseFloat(setUnit.value);
+      if (Number.isFinite(unit) && unit > 0) opts.unitMs = unit;
+      const bw = parseFloat(setBw.value);
+      if (Number.isFinite(bw) && bw > 0) opts.bw = bw;
+
+      const r = CW.decode(samples, fs, tone, alphabetSel.value, opts);
       return {
         text: r.text,
         meta: 'тон ' + Math.round(r.tone) + ' Гц · точка ' + Math.round(r.unitMs) +

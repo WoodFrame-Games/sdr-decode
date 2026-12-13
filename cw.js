@@ -254,15 +254,17 @@
     return out;
   }
 
-  function decode(samples, fs, tone, alphabet) {
+  function decode(samples, fs, tone, alphabet, opts) {
+    opts = opts || {};
     const t = tone || findTone(samples, fs);
+    const bws = opts.bw ? [opts.bw] : [15, 25, 40, 60, 90];
     let best = null;
     /* the right envelope width depends on the keying speed: narrow filters
        smear fast dots, wide ones merge slow ones. Try a range and keep the
        one that decodes the most valid characters with good 1/3 timing. */
-    for (const bw of [15, 25, 40, 60, 90]) {
+    for (const bw of bws) {
       const clean = keyingRuns(samples, fs, t, bw);
-      const unit = estimateUnit(clean, fs);
+      const unit = opts.unitMs ? opts.unitMs * fs / 1000 : estimateUnit(clean, fs);
       if (!unit) continue;
       const den = denoiseRuns(clean, unit);
       const fit = fitFraction(den, unit);

@@ -198,6 +198,14 @@ body {
   color: var(--dim);
 }
 
+.set-label {
+  font-family: 'Courier New', monospace;
+  font-size: 9px;
+  letter-spacing: .14em;
+  color: var(--dim);
+  opacity: .8;
+}
+
 .obs-log {
   min-height: 0;
   max-height: 34vh;
