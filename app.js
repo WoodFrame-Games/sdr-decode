@@ -33,7 +33,8 @@ const DECODERS = {
       return {
         text: r.text,
         meta: 'тон ' + Math.round(r.tone) + ' Гц · точка ' + Math.round(r.unitMs) +
-          ' мс · ~' + Math.round(1200 / Math.max(1, r.unitMs)) + ' wpm · ' +
+          ' мс · ~' + Math.round(1200 / Math.max(1, r.unitMs)) + ' wpm · полоса ' +
+          r.bw + ' Гц · кач. ' + r.quality.toFixed(2) + ' · ' +
           (alphabetSel.value === 'ru' ? 'RU' : 'LAT'),
       };
     },

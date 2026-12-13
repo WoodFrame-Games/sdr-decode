@@ -186,29 +186,69 @@
     return short[short.length >> 1];
   }
 
+  function fitFraction(clean, unit) {
+    const marks = clean.filter(([s]) => s).map(([, d]) => d);
+    if (!marks.length) return 0;
+    let ok = 0;
+    for (const d of marks) {
+      const u = d / unit;
+      if (Math.abs(u - 1) <= 0.3 || Math.abs(u - 3) <= 0.9) ok++;
+    }
+    return ok / marks.length;
+  }
+
   function decodeRuns(clean, unit, alphabet) {
     const table = alphabet === 'ru' ? MORSE_RU : null;
     const out = [];
     let sym = '';
+    let valid = 0;
+    let unknown = 0;
     for (const [s, d] of clean) {
       const u = d / unit;
       if (s) {
         sym += u < 1.8 ? '.' : '-';
       } else {
         if (u < 1.8) continue;
-        if (sym) out.push((table && table[sym]) || MORSE[sym] || '[' + sym + '?]');
+        if (sym) {
+          const ch = (table && table[sym]) || MORSE[sym];
+          if (ch) {
+            out.push(ch);
+            valid++;
+          } else {
+            out.push('[' + sym + '?]');
+            unknown++;
+          }
+        }
         sym = '';
         if (u >= 5) out.push('/');
       }
     }
-    return out.join(' ');
+    return { text: out.join(' '), valid, unknown };
   }
 
   function decode(samples, fs, tone, alphabet) {
     const t = tone || findTone(samples, fs);
-    const clean = keyingRuns(samples, fs, t);
-    const unit = estimateUnit(clean, fs);
-    return { text: decodeRuns(clean, unit, alphabet), tone: t, unitMs: unit * 1000 / fs };
+    let best = null;
+    /* the right envelope width depends on the keying speed: narrow filters
+       smear fast dots, wide ones merge slow ones. Try a range and keep the
+       one that decodes the most valid characters with good 1/3 timing. */
+    for (const bw of [15, 25, 40, 60, 90]) {
+      const clean = keyingRuns(samples, fs, t, bw);
+      const unit = estimateUnit(clean, fs);
+      if (!unit) continue;
+      const fit = fitFraction(clean, unit);
+      const res = decodeRuns(clean, unit, alphabet);
+      const score = fit * Math.max(0, res.valid - 2 * res.unknown);
+      if (!best || score > best.score) best = { score, clean, unit, bw, fit, res };
+    }
+    if (!best) return { text: '', tone: t, unitMs: 0, quality: 0, bw: 0 };
+    return {
+      text: best.res.text,
+      tone: t,
+      unitMs: best.unit * 1000 / fs,
+      quality: best.fit,
+      bw: best.bw,
+    };
   }
 
   /* Sliding-window live decoder: feed arbitrary PCM chunks, get growing text. */
