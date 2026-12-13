@@ -64,6 +64,9 @@
   let kiwiHost = 'kiwisdr.birdsnest.name';
   let kiwiPort = 8073;
   let kiwiMeta = { zoom: 0, cf: 10000, bandwidth: 30000 };
+  let kiwiZoom = 3;            /* 8 strips of 3.75 MHz */
+  let kiwiTarget = 0;
+  let kiwiCycle = null;
   let kiwiDmin = -110;
   let kiwiDmax = -30;
   const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null };
@@ -306,12 +309,16 @@
   }
 
   /* fine-grained row that covers f at time t, if it was captured */
+  function stripIndexFor(f) {
+    if (!strips.length) return -1;
+    const s0 = strips[0];
+    const idx = Math.floor((f - s0.lo) / s0.span);
+    return idx >= 0 && idx < strips.length ? idx : -1;
+  }
+
   function stripPick(t, f, refs) {
-    if (!strips.length) return null;
-    const b = bandInfo();
-    if (!b) return null;
-    const idx = Math.floor((f - (b.centerfreq - b.samplerate / 2)) / (b.samplerate / STRIP_N));
-    if (idx < 0 || idx >= strips.length) return null;
+    const idx = stripIndexFor(f);
+    if (idx < 0) return null;
     const row = refs ? refs[idx] : rowAt(strips[idx].rows, t);
     return row && covers(row, f) ? row : null;
   }
@@ -339,9 +346,10 @@
       const lo = st.center - st.span / 2;
       const now = Date.now();
       const b = bandInfo();
-      const bandLo = b ? b.centerfreq - b.samplerate / 2 : 0;
-      const stripSpan = b ? b.samplerate / STRIP_N : 1;
-      const refs = new Array(STRIP_N);
+      const s0 = strips[0];
+      const bandLo = s0 ? s0.lo : (b ? b.centerfreq - b.samplerate / 2 : 0);
+      const stripSpan = s0 ? s0.span : 1;
+      const refs = new Array(strips.length);
 
       let bi = 0;
       let fi = 0;
@@ -401,7 +409,8 @@
 
   /* one row of scrolling: newest data at the bottom edge */
   function scroll() {
-    if (!g || !bgRows.length) return;
+    if (!g) return;
+    if (!bgRows.length && !fgRows.length && !strips.length) return;
 
     g.drawImage(canvas, 0, 1, RW, H - 1, 0, 0, RW, H - 1);
 
@@ -423,10 +432,12 @@
   /* rows scroll at a fixed cadence whenever new data has arrived */
   function tick() {
     if (!running) return;
-    const lastData = Math.max(
-      bgRows.length ? bgRows[bgRows.length - 1].t : 0,
-      fgRows.length ? fgRows[fgRows.length - 1].t : 0
-    );
+    let lastData = 0;
+    if (bgRows.length) lastData = Math.max(lastData, bgRows[bgRows.length - 1].t);
+    if (fgRows.length) lastData = Math.max(lastData, fgRows[fgRows.length - 1].t);
+    for (const s of strips) {
+      if (s.rows.length) lastData = Math.max(lastData, s.rows[s.rows.length - 1].t);
+    }
     if (lastData > lastAppendedData) {
       lastAppendedData = lastData;
       scroll();
@@ -717,11 +728,7 @@
   }
 
   function sendView() {
-    if (sourceType === 'kiwi') {
-      if (!kiwiSock || kiwiSock.readyState !== 1) return;
-      try { kiwiSock.send(JSON.stringify({ zoom: want.zoom, cf: want.cf })); } catch (e) { /* closing */ }
-      return;
-    }
+    if (sourceType === 'kiwi') return;   /* the W/F link is busy cycling detail strips */
     if (!fgSock || fgSock.readyState !== 1) return;
     try {
       fgSock.send(JSON.stringify({ zoom: want.zoom, start: want.start }));
@@ -754,10 +761,41 @@
 
   /* ---------- KiwiSDR wideband waterfall ---------- */
 
+  function buildKiwiStrips() {
+    strips = [];
+    const n = 8;
+    const zoom = kiwiZoom;
+    const span = kiwiMeta.bandwidth / Math.pow(2, zoom);
+    for (let k = 0; k < n; k++) {
+      strips.push({
+        lo: k * span,
+        span,
+        rows: [],
+        cf: k * span + span / 2,
+        zoom,
+        sock: null,
+      });
+    }
+    kiwiTarget = 0;
+  }
+
+  function startKiwiCycle() {
+    if (kiwiCycle || !strips.length) return;
+    kiwiCycle = setInterval(() => {
+      if (!running || sourceType !== 'kiwi' || !strips.length) return;
+      if (!kiwiSock || kiwiSock.readyState !== 1) return;
+      kiwiTarget = (kiwiTarget + 1) % strips.length;
+      const s = strips[kiwiTarget];
+      try { kiwiSock.send(JSON.stringify({ zoom: s.zoom, cf: s.cf })); } catch (e) { /* ignore */ }
+    }, 300);
+  }
+
   function openKiwiWf() {
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const span0 = kiwiMeta.bandwidth / Math.pow(2, kiwiZoom);
+    const cf0 = strips.length ? strips[0].cf : span0 / 2;
     const url = proto + location.host + '/kiwi/wf?host=' + encodeURIComponent(kiwiHost) +
-      '&port=' + kiwiPort + '&zoom=' + want.zoom + '&cf=' + want.cf.toFixed(3);
+      '&port=' + kiwiPort + '&zoom=' + kiwiZoom + '&cf=' + cf0.toFixed(3);
     const sock = new WebSocket(url);
     sock.binaryType = 'arraybuffer';
     kiwiSock = sock;
@@ -774,8 +812,14 @@
             kiwiDebug.meta++;
             kiwiTries = 0;
             kiwiMeta.bandwidth = m.bandwidth || kiwiMeta.bandwidth;
-            kiwiMeta.cf = m.cf;
-            kiwiMeta.zoom = m.zoom;
+            if (!strips.length) {
+              buildKiwiStrips();
+              startKiwiCycle();
+              if (sock.readyState === 1) {
+                const s = strips[0];
+                sock.send(JSON.stringify({ zoom: s.zoom, cf: s.cf }));
+              }
+            }
             scheduleRedraw();
             syncReadout();
           }
@@ -786,8 +830,6 @@
       try {
         const raw = new Uint8Array(e.data);
         if (raw.length !== DATA) { kiwiDebug.err = 'len ' + raw.length; return; }
-        const st = state();
-        if (!st) { kiwiDebug.err = 'no state'; return; }
 
         /* Kiwi rows are dBm bytes; auto-contrast them like the WebSDR rows */
         const db = new Float32Array(DATA);
@@ -808,13 +850,12 @@
           let v = Math.round((db[i] - kiwiDmin) / range * 255);
           b[i] = v < 0 ? 0 : v > 255 ? 255 : v;
         }
-        bgRows.push({
-          t: Date.now(),
-          b,
-          lo: st.center - st.span / 2,
-          span: st.span,
-        });
-        if (bgRows.length > MAX_ROWS) bgRows.shift();
+
+        const s = strips[kiwiTarget];
+        if (s) {
+          s.rows.push({ t: Date.now(), b, lo: s.lo, span: s.span });
+          if (s.rows.length > 300) s.rows.shift();
+        }
         kiwiDebug.rows++;
         kiwiTries = 0;
       } catch (err) { kiwiDebug.err = String(err); }
@@ -822,6 +863,7 @@
 
     sock.onclose = () => {
       kiwiDebug.state = 'closed';
+      if (kiwiCycle) { clearInterval(kiwiCycle); kiwiCycle = null; }
       if (!running || sourceType !== 'kiwi') return;
       const wait = Math.min(8000, 1500 * Math.pow(2, kiwiTries++));
       setTimeout(() => {
@@ -894,6 +936,7 @@
       if (s.sock) { try { s.sock.close(); } catch (e) { /* ignore */ } }
     }
     strips = [];
+    if (kiwiCycle) { clearInterval(kiwiCycle); kiwiCycle = null; }
     bgSock = null;
     fgSock = null;
     kiwiSock = null;
@@ -1255,6 +1298,20 @@
       if (zOut) zOut.addEventListener('click', () => zoomBy(-1));
       if (leftBtn) leftBtn.addEventListener('click', () => panBy(-1));
       if (rightBtn) rightBtn.addEventListener('click', () => panBy(1));
+
+      /* live detailed rows from the IQ FFT, centred on the tuned frequency */
+      root.addEventListener('kiwi-iqrow', (e) => {
+        if (sourceType !== 'kiwi') return;
+        const d = e.detail;
+        fgRows.push({
+          t: Date.now(),
+          b: Uint8Array.from(d.b),
+          lo: d.freq - d.span / 2,
+          span: d.span,
+        });
+        if (fgRows.length > MAX_ROWS) fgRows.shift();
+      });
+
       inited = true;
     }
 

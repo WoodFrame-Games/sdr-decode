@@ -215,7 +215,6 @@
   }
 
   function drawRow(re, im) {
-    if (!g) return;
     const win = new Float32Array(FFT_N);
     for (let i = 0; i < FFT_N; i++) {
       win[i] = 0.5 - 0.5 * Math.cos(2 * Math.PI * i / (FFT_N - 1));
@@ -236,25 +235,30 @@
     const p95 = sample[Math.floor(sample.length * 0.95)];
     dmin += (p10 - dmin) * 0.15;
     dmax += (p95 - dmax) * 0.15;
-    const span = Math.max(10, dmax - dmin);
+    const spanDb = Math.max(10, dmax - dmin);
 
+    const out = new Uint8Array(1024);
+    for (let x = 0; x < 1024; x++) {
+      const pos = (x + 0.5) / 1024 * BINS - 0.5;
+      const i0 = Math.max(0, Math.min(BINS - 1, Math.floor(pos)));
+      const i1 = Math.min(BINS - 1, i0 + 1);
+      const f = pos - i0;
+      const v = db[i0] + (db[i1] - db[i0]) * f;
+      let q = Math.round((v - dmin) / spanDb * 255);
+      out[x] = q < 0 ? 0 : q > 255 ? 255 : q;
+    }
+
+    root.dispatchEvent(new CustomEvent('kiwi-iqrow', {
+      detail: { b: out, freq, span: sampleRate / 1000 },
+    }));
+
+    if (!g) return;
     g.drawImage(canvas, 0, 1, WIDTH, H - 1, 0, 0, WIDTH, H - 1);
-
     const img = g.createImageData(WIDTH, 1);
     const px = new Uint32Array(img.data.buffer);
-    for (let x = 0; x < WIDTH; x++) {
-      const srcPos = (x + 0.5) / WIDTH * BINS - 0.5;
-      const i0 = Math.max(0, Math.min(BINS - 1, Math.floor(srcPos)));
-      const i1 = Math.min(BINS - 1, i0 + 1);
-      const f = srcPos - i0;
-      const v = db[i0] + (db[i1] - db[i0]) * f;
-      let q = Math.round((v - dmin) / span * 255);
-      q = q < 0 ? 0 : q > 255 ? 255 : q;
-      px[x] = lut[q];
-    }
+    for (let x = 0; x < WIDTH; x++) px[x] = lut[out[x]];
     g.putImageData(img, 0, H - 1);
     rows++;
-    drawAxis();
   }
 
   function fmtKHz(f) {
@@ -420,7 +424,6 @@
       if (modeEl) modeEl.addEventListener('change', () => { setMode(modeEl.value); drawAxis(); });
       inited = true;
     }
-
     if (hostEl && hostEl.value) {
       const parts = hostEl.value.trim().split(':');
       host = parts[0];
