@@ -326,8 +326,23 @@ async function startLiveCapture() {
 }
 
 function startLive() {
+  if (source === 'kiwi') { startLiveFromIq(); return; }
   if (tapAvailable()) startLiveFromTap();
   else startLiveCapture();
+}
+
+function startLiveFromIq() {
+  if (liveDecoder) return;
+  if (!window.IQ || !IQ.running) {
+    decMeta.textContent = 'LIVE: Kiwi не подключён';
+    return;
+  }
+  liveDecoder = makeLive(IQ.rate, (s, fs) => current().run(s, fs), liveOnText);
+  tapLive = true;
+  liveMode = 'iq';
+  liveBtn.hidden = true;
+  liveStop.hidden = false;
+  decMeta.textContent = 'LIVE · ' + current().name + ' · Kiwi IQ';
 }
 
 function stopLive() {
@@ -961,7 +976,8 @@ function sendSdrAudio() {
 sdrSoundBtn.addEventListener('click', () => {
   sdrSoundOn = !sdrSoundOn;
   sdrSoundBtn.classList.toggle('off', !sdrSoundOn);
-  sendSdrAudio();
+  if (source === 'kiwi' && window.IQ) IQ.setMute(!sdrSoundOn);
+  else sendSdrAudio();
 });
 
 let tappedStartButton = false;
@@ -1060,3 +1076,53 @@ function updateSdrStatus() {
 
 setInterval(updateSdrStatus, 1000);
 updateSdrStatus();
+
+/* ---------- source: WebSDR or KiwiSDR ---------- */
+
+const srcWebsdr = document.getElementById('srcWebsdr');
+const srcKiwi = document.getElementById('srcKiwi');
+const wfPanel = document.getElementById('wfPanel');
+const iqPanel = document.getElementById('iqPanel');
+const iqConnect = document.getElementById('iqConnect');
+
+let source = 'websdr';
+
+function setSource(next) {
+  if (next === source) return;
+  source = next;
+  srcWebsdr.classList.toggle('active', source === 'websdr');
+  srcKiwi.classList.toggle('active', source === 'kiwi');
+  wfPanel.hidden = source !== 'websdr';
+  iqPanel.hidden = source !== 'kiwi';
+  stopLive();
+
+  if (source === 'kiwi') {
+    if (wfStarted && window.WF) WF.stop();
+    try { sdrFrame.contentWindow.postMessage({ type: 'sdr-audio', on: false }, '*'); } catch (e) { /* ignore */ }
+    if (window.IQ) {
+      IQ.setMute(!sdrSoundOn);
+      IQ.start();
+    }
+    decMeta.textContent = 'KIWI · IQ 12 кГц';
+  } else {
+    if (window.IQ) IQ.stop();
+    if (window.WF) { wfStarted = true; WF.start(); }
+    sendSdrAudio();
+    decMeta.textContent = 'WAV или LIVE';
+  }
+}
+
+srcWebsdr.addEventListener('click', () => setSource('websdr'));
+srcKiwi.addEventListener('click', () => setSource('kiwi'));
+if (iqConnect) {
+  iqConnect.addEventListener('click', () => {
+    if (!window.IQ) return;
+    IQ.setMute(!sdrSoundOn);
+    IQ.start();
+  });
+}
+
+/* IQ audio is demodulated locally; the same samples feed the live decoder */
+window.addEventListener('kiwi-audio', (e) => {
+  if (liveMode === 'iq' && tapLive && liveDecoder) liveDecoder.feed(e.detail);
+});

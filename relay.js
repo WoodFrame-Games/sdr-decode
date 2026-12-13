@@ -36,6 +36,7 @@ const STATIC = new Map([
   ['/tap.js', 'tap.js'],
   ['/util.js', 'util.js'],
   ['/wf.js', 'wf.js'],
+  ['/iq.js', 'iq.js'],
   ['/cw-worker.js', 'cw-worker.js'],
 ]);
 const MIME = {
@@ -557,6 +558,193 @@ function handleWfUpgrade(req, socket) {
   socket.on('close', () => { closed = true; upstream.destroy(); });
 }
 
+/* ---------- KiwiSDR IQ ---------- */
+
+const KIWI_DEFAULT_HOST = process.env.KIWI_HOST || 'kiwisdr.birdsnest.name';
+const KIWI_DEFAULT_PORT = Number(process.env.KIWI_PORT || 8073);
+const kiwiResolved = new Map();
+
+/* follow the proxy redirects some Kiwis use before opening the websocket */
+function resolveKiwi(host, port, cb) {
+  const key = host + ':' + port;
+  if (kiwiResolved.has(key)) {
+    cb(kiwiResolved.get(key));
+    return;
+  }
+  const ts = Math.floor(Date.now() / 1000);
+  const req = http.get({ host, port, path: '/' + ts + '/SND', timeout: 6000 }, (res) => {
+    res.resume();
+    const loc = res.headers.location;
+    if (res.statusCode >= 300 && res.statusCode < 400 && loc) {
+      try {
+        const u = new URL(loc);
+        const hit = { host: u.hostname, port: Number(u.port || 80) };
+        kiwiResolved.set(key, hit);
+        cb(hit);
+        return;
+      } catch (e) { /* ignore */ }
+    }
+    const hit = { host, port };
+    kiwiResolved.set(key, hit);
+    cb(hit);
+  });
+  req.on('error', () => cb({ host, port }));
+  req.on('timeout', () => { req.destroy(); cb({ host, port }); });
+}
+
+function handleKiwiUpgrade(req, socket) {
+  socket.on('error', () => {});
+
+  const key = req.headers['sec-websocket-key'];
+  if (!key) { socket.destroy(); return; }
+
+  const accept = crypto.createHash('sha1')
+    .update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11')
+    .digest('base64');
+
+  socket.write(
+    'HTTP/1.1 101 Switching Protocols\r\n' +
+    'Upgrade: websocket\r\n' +
+    'Connection: Upgrade\r\n' +
+    'Sec-WebSocket-Accept: ' + accept + '\r\n\r\n'
+  );
+
+  const qs = new URLSearchParams(req.url.split('?')[1] || '');
+  const host = String(qs.get('host') || KIWI_DEFAULT_HOST).slice(0, 200);
+  const port = Math.max(1, Math.min(65535, Math.floor(Number(qs.get('port')) || KIWI_DEFAULT_PORT)));
+  let freq = Math.max(0, Math.min(32000, Number(qs.get('freq')) || 10000));
+
+  let up = null;
+  let closed = false;
+  let sampleRate = 0;
+  let setupDone = false;
+  let keepalive = null;
+  let clientBuf = Buffer.alloc(0);
+
+  const sendText = (s) => {
+    if (closed) return;
+    try { socket.write(wsFrame(Buffer.from(s), 1)); } catch (e) { closed = true; }
+  };
+  const sendMeta = () => sendText(JSON.stringify({ type: 'meta', sampleRate, freq, host, port }));
+
+  const applySetup = () => {
+    if (setupDone || !up) return;
+    setupDone = true;
+    try {
+      up.send('SET AR OK in=' + Math.round(sampleRate || 12000) + ' out=44100');
+      up.send('SET ident_user=sdr-decode');
+      up.send('SET squelch=0 max=0');
+      up.send('SET gen=0 mix=-1');
+      up.send('SET genattn=0');
+      up.send('SET agc=0 hang=0 thresh=-100 slope=6 decay=1000 manGain=50');
+      up.send('SET mod=iq low_cut=-5000 high_cut=5000 freq=' + freq.toFixed(3));
+    } catch (e) { /* ignore */ }
+    sendMeta();
+  };
+
+  resolveKiwi(host, port, (target) => {
+    if (closed) return;
+    const ts = Math.floor(Date.now() / 1000);
+    try {
+      up = new WebSocket('ws://' + target.host + ':' + target.port + '/' + ts + '/SND');
+    } catch (e) {
+      sendText(JSON.stringify({ type: 'status', text: 'kiwi: ' + e.message }));
+      socket.destroy();
+      return;
+    }
+    up.binaryType = 'arraybuffer';
+
+    up.onopen = () => {
+      try { up.send('SET auth t=kiwi p='); } catch (e) { /* ignore */ }
+      keepalive = setInterval(() => {
+        try { up.send('SET keepalive'); } catch (e) { /* ignore */ }
+      }, 5000);
+    };
+
+    up.onmessage = (ev) => {
+      if (typeof ev.data === 'string') return;
+      const p = Buffer.from(ev.data);
+      const tag = p.subarray(0, 3).toString();
+
+      if (tag === 'MSG') {
+        const text = p.subarray(4).toString('latin1');
+        const m = /sample_rate=([0-9.]+)/.exec(text);
+        if (m) {
+          sampleRate = parseFloat(m[1]);
+          if (!setupDone) applySetup();
+        }
+        if (/^(too_busy|down|redirect|camp_disconnect)/.test(text) || /^badp=[1-9]/.test(text)) {
+          sendText(JSON.stringify({ type: 'status', text: text }));
+        }
+        return;
+      }
+      if (tag !== 'SND') return;
+
+      const flags = p[3];
+      if (!(flags & 0x08)) return;            /* IQ needs the stereo stream */
+      const little = (flags & 0x80) !== 0;
+      const off = 20;                          /* 10 header + 10 GPS */
+      const count = Math.floor((p.length - off) / 4);
+      if (count <= 0) return;
+
+      const out = Buffer.alloc(count * 4);
+      for (let i = 0; i < count; i++) {
+        const b = off + i * 4;
+        let I;
+        let Q;
+        if (little) {
+          I = p.readInt16LE(b);
+          Q = p.readInt16LE(b + 2);
+        } else {
+          I = p.readInt16BE(b);
+          Q = p.readInt16BE(b + 2);
+        }
+        out.writeInt16LE(I, i * 4);
+        out.writeInt16LE(Q, i * 4 + 2);
+      }
+      if (!closed) {
+        try { socket.write(wsFrame(out, 2)); } catch (e) { closed = true; }
+      }
+    };
+
+    up.onclose = () => {
+      if (keepalive) { clearInterval(keepalive); keepalive = null; }
+      if (!closed) {
+        sendText(JSON.stringify({ type: 'status', text: 'kiwi: соединение закрыто' }));
+        try { socket.end(wsFrame(Buffer.from('kiwi closed'), 8)); } catch (e) { /* ignore */ }
+        socket.destroy();
+      }
+    };
+    up.onerror = () => { /* close handler reports */ };
+  });
+
+  socket.on('data', (chunk) => {
+    clientBuf = Buffer.concat([clientBuf, chunk]);
+    if (clientBuf.length > 4096) clientBuf = clientBuf.subarray(clientBuf.length - 4096);
+    const [frames, rest] = wsParseClient(clientBuf);
+    clientBuf = rest;
+    for (const f of frames) {
+      if (f.opcode !== 1) continue;
+      let msg;
+      try { msg = JSON.parse(f.payload.toString()); } catch (e) { continue; }
+      if (!msg) continue;
+      if (Number.isFinite(msg.freq)) {
+        freq = Math.max(0, Math.min(32000, msg.freq));
+        if (up && up.readyState === 1) {
+          try { up.send('SET mod=iq low_cut=-5000 high_cut=5000 freq=' + freq.toFixed(3)); } catch (e) { /* ignore */ }
+        }
+        sendMeta();
+      }
+    }
+  });
+
+  socket.on('close', () => {
+    closed = true;
+    if (keepalive) { clearInterval(keepalive); keepalive = null; }
+    if (up) { try { up.close(); } catch (e) { /* ignore */ } }
+  });
+}
+
 /* ---------- server ---------- */
 
 const server = http.createServer((req, res) => {
@@ -597,6 +785,10 @@ server.on('clientError', (err, socket) => {
 server.on('upgrade', (req, socket) => {
   if (req.url === '/wf' || req.url.startsWith('/wf?')) {
     handleWfUpgrade(req, socket);
+    return;
+  }
+  if (req.url === '/kiwi' || req.url.startsWith('/kiwi?')) {
+    handleKiwiUpgrade(req, socket);
     return;
   }
 

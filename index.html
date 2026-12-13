@@ -23,7 +23,32 @@
     </header>
 
     <div class="dec-body" id="decBody">
-      <section class="wf-panel">
+      <section class="iq-panel" id="iqPanel" hidden>
+        <div class="wf-bar">
+          <span class="wf-freq" id="iqFreq">—</span>
+          <span class="wf-info" id="iqInfo">KiwiSDR: не подключён</span>
+          <input id="iqHost" class="field tiny" list="iqHosts" value="kiwisdr.birdsnest.name:8073"
+                 aria-label="KiwiSDR host" title="host:port">
+          <datalist id="iqHosts">
+            <option value="kiwisdr.birdsnest.name:8073">Emsbüren, DE</option>
+            <option value="pa8ad-1.proxy.kiwisdr.com:8073">De Kiel, NL</option>
+            <option value="22098.proxy.kiwisdr.com:8073">Hünxe, DE</option>
+            <option value="dl5ycx.proxy.kiwisdr.com:8073">Senden, DE</option>
+          </datalist>
+          <select id="iqMode" class="field tiny" aria-label="Демодулятор">
+            <option value="am">AM</option>
+            <option value="usb">USB</option>
+            <option value="lsb">LSB</option>
+            <option value="cw">CW</option>
+          </select>
+          <button class="btn small" id="iqConnect">CONNECT</button>
+        </div>
+        <div class="wf-stage">
+          <canvas id="iqCanvas" width="1024" height="200"></canvas>
+        </div>
+        <canvas id="iqAxis" width="1024" height="26"></canvas>
+      </section>
+      <section class="wf-panel" id="wfPanel">
         <div class="wf-bar">
           <span class="wf-freq" id="wfFreq">—</span>
           <span class="wf-info" id="wfInfo">водопад: ждём поток</span>
@@ -95,6 +120,10 @@
     <div class="pip-bar" id="pipBar">
       <span class="pip-title">WEBSDR · TWENTE</span>
       <span class="sdr-status" id="sdrStatus"></span>
+      <span class="src-switch">
+        <button class="src-btn active" id="srcWebsdr" title="WebSDR Twente">WEBSDR</button>
+        <button class="src-btn" id="srcKiwi" title="KiwiSDR, IQ 12 кГц">KIWI</button>
+      </span>
       <button class="pip-btn" id="siteBtn" title="Показать/скрыть сайт приёмника">SITE</button>
       <button class="pip-btn" id="wfJumpBtn" title="Показать водопад">WF</button>
       <button class="pip-btn" id="sdrSoundBtn" title="Звук приёмника вкл/выкл">♪</button>
@@ -113,6 +142,7 @@
 <script src="cw.js"></script>
 <script src="rtty.js"></script>
 <script src="wf.js"></script>
+<script src="iq.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

@@ -70,6 +70,7 @@
   let drag = null;
   let axisDrag = null;
   let sendTimer = null;
+  let inited = false;
 
   let lastRedraw = 0;
   let redrawTimer = null;
@@ -814,35 +815,38 @@
       }
     }
 
-    canvas.addEventListener('pointerdown', onPointerDown);
-    canvas.addEventListener('pointermove', (e) => {
-      if (drag) onPointerMove(e);
-      else onHover(e);
-    });
-    canvas.addEventListener('pointerup', onPointerUp);
-    canvas.addEventListener('pointercancel', () => { drag = null; });
-    canvas.addEventListener('wheel', onWheel, { passive: false });
+    if (!inited) {
+      canvas.addEventListener('pointerdown', onPointerDown);
+      canvas.addEventListener('pointermove', (e) => {
+        if (drag) onPointerMove(e);
+        else onHover(e);
+      });
+      canvas.addEventListener('pointerup', onPointerUp);
+      canvas.addEventListener('pointercancel', () => { drag = null; });
+      canvas.addEventListener('wheel', onWheel, { passive: false });
 
-    axis.addEventListener('pointerdown', onAxisDown);
-    axis.addEventListener('pointermove', onAxisMove);
-    axis.addEventListener('pointerup', () => { axisDrag = null; });
-    axis.addEventListener('pointercancel', () => { axisDrag = null; });
-    axis.addEventListener('pointermove', (e) => { if (!axisDrag) onAxisHover(e); });
-    axis.addEventListener('pointerleave', onAxisLeave);
-    axis.addEventListener('wheel', onAxisWheel, { passive: false });
+      axis.addEventListener('pointerdown', onAxisDown);
+      axis.addEventListener('pointermove', onAxisMove);
+      axis.addEventListener('pointerup', () => { axisDrag = null; });
+      axis.addEventListener('pointercancel', () => { axisDrag = null; });
+      axis.addEventListener('pointermove', (e) => { if (!axisDrag) onAxisHover(e); });
+      axis.addEventListener('pointerleave', onAxisLeave);
+      axis.addEventListener('wheel', onAxisWheel, { passive: false });
 
-    const fullBtn = root.document.getElementById('wfFull');
-    const clearBtn = root.document.getElementById('wfClear');
-    const zIn = root.document.getElementById('wfZoomIn');
-    const zOut = root.document.getElementById('wfZoomOut');
-    const leftBtn = root.document.getElementById('wfLeft');
-    const rightBtn = root.document.getElementById('wfRight');
-    if (fullBtn) fullBtn.addEventListener('click', zoomFull);
-    if (clearBtn) clearBtn.addEventListener('click', clear);
-    if (zIn) zIn.addEventListener('click', () => zoomBy(1));
-    if (zOut) zOut.addEventListener('click', () => zoomBy(-1));
-    if (leftBtn) leftBtn.addEventListener('click', () => panBy(-1));
-    if (rightBtn) rightBtn.addEventListener('click', () => panBy(1));
+      const fullBtn = root.document.getElementById('wfFull');
+      const clearBtn = root.document.getElementById('wfClear');
+      const zIn = root.document.getElementById('wfZoomIn');
+      const zOut = root.document.getElementById('wfZoomOut');
+      const leftBtn = root.document.getElementById('wfLeft');
+      const rightBtn = root.document.getElementById('wfRight');
+      if (fullBtn) fullBtn.addEventListener('click', zoomFull);
+      if (clearBtn) clearBtn.addEventListener('click', clear);
+      if (zIn) zIn.addEventListener('click', () => zoomBy(1));
+      if (zOut) zOut.addEventListener('click', () => zoomBy(-1));
+      if (leftBtn) leftBtn.addEventListener('click', () => panBy(-1));
+      if (rightBtn) rightBtn.addEventListener('click', () => panBy(1));
+      inited = true;
+    }
 
     running = true;
     rows = 0;
