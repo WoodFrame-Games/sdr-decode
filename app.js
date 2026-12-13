@@ -434,18 +434,25 @@ async function agentJudge(text) {
     'Правила:\n' +
     '- ШУМ: почти только одиночные E и T, редкие случайные буквы, нет слов, цифр, позывных.\n' +
     '- СИГНАЛ: есть позывные (вида DL7NX, K0TE, DDH47), CQ/DE, цифры или кодовые группы, осмысленные слова.\n' +
+    '- evidence обязан быть ТОЧНОЙ подстрокой из текста выше. Не выдумывай позывные.\n' +
     '- Если сомневаешься - signal:false.\n' +
     'Ответь РОВНО одним JSON без текста вокруг: ' +
-    '{"signal":true|false,"kind":"cw|rtty|voice|noise|unknown","why":"кратко по-русски, с цитатой из текста"}';
+    '{"signal":true|false,"kind":"cw|rtty|voice|noise|unknown","evidence":"точная цитата","why":"кратко по-русски"}';
   const raw = await askModel(user);
-  const parsed = parseAction(raw);
-  if (!parsed || typeof parsed.signal !== 'boolean') {
-    return { signal: null, kind: 'unknown', why: String(raw || '').slice(0, 120) };
+  const parsed = parseAction(raw) || {};
+  let signal = parsed.signal === true;
+  const evidence = String(parsed.evidence || '');
+  if (signal && evidence) {
+    const tokens = evidence.toUpperCase().split(/[^A-Z0-9]+/).filter((t) => t.length >= 2);
+    const found = tokens.some((t) => String(text).toUpperCase().includes(t));
+    if (!found) signal = false;
+  } else if (signal && !evidence) {
+    signal = false;
   }
   return {
-    signal: parsed.signal,
+    signal,
     kind: String(parsed.kind || 'unknown'),
-    why: String(parsed.why || '').slice(0, 160),
+    why: String(parsed.why || raw || '').slice(0, 160),
   };
 }
 
