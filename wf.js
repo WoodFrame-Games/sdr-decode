@@ -20,7 +20,8 @@
   const H = 200;
   const AXIS = 44;
   const AXIS_W = 1024;
-  const STRIP = 18;          /* marker strip height, like the receiver's scale */
+  const MARK_Y = 15;         /* marker strip top, as in the receiver's scale */
+  const MARK_H = 18;
   const DT = 100;            /* ms per waterfall row */
   const FG_FRESH = 400;      /* how old a foreground row may be for "now" */
 
@@ -75,8 +76,12 @@
   let tickTimer = null;
   let lastAppendedData = 0;
 
+  let imgCarrier = null;
   let imgLower = null;
   let imgUpper = null;
+  let imgLowerHover = null;
+  let imgUpperHover = null;
+  let hoverEdge = null;
   let lastRenderMs = 0;
 
   function frame() {
@@ -353,68 +358,43 @@
     for (let f = first; f <= hi; f += step) {
       const x = ((f - lo) / (hi - lo)) * AXIS_W;
       ga.beginPath();
-      ga.moveTo(x, STRIP);
-      ga.lineTo(x, STRIP + 6);
+      ga.moveTo(x, 12);
+      ga.lineTo(x, 14);
       ga.stroke();
       const label = st.span > 2000 ? (f / 1000).toFixed(1) : f.toFixed(0);
-      ga.fillText(label, Math.max(18, Math.min(AXIS_W - 18, x)), AXIS - 9);
+      ga.fillText(label, Math.max(18, Math.min(AXIS_W - 18, x)), 7);
     }
 
-    /* markers: yellow passband line, yellow carrier line, edge arrows */
-    const m = handles(st);
-
-    if (m.right >= 0 && m.left <= AXIS_W) {
-      ga.fillStyle = '#ffff00';
-      ga.fillRect(m.left, 2, Math.max(1, m.right - m.left), 1);
-      if (imgLower) ga.drawImage(imgLower, Math.round(m.hl) - imgLower.width, 0);
-      else grip(ga, m.hl, -1);
-      if (imgUpper) ga.drawImage(imgUpper, Math.round(m.hr), 0);
-      else grip(ga, m.hr, 1);
-    }
-
-    /* the carrier never disappears: outside the window it stays pinned to the
-       nearest edge, and a small arrow makes it easy to grab */
-    let xa = m.xOf(st.raw);
-    const outside = xa < 0 || xa > AXIS_W;
-    xa = Math.max(3, Math.min(AXIS_W - 3, xa));
-    const xi = Math.round(xa);
+    /* markers exactly as the receiver draws them: yellow carrier line 1x18,
+       yellow passband line at +2, 11x18 edge arrows, all at y=15 */
+    const ppk = st.span / AXIS_W;
+    const startPx = Math.round(st.lo / ppk);
+    const width = Math.max(1, Math.round(st.hi / ppk) - startPx + 1);
+    const cx = (st.raw - st.center) / ppk + AXIS_W / 2;
+    const passLeft = cx + startPx;
+    const passRight = passLeft + width;
 
     ga.fillStyle = '#ffff00';
-    ga.fillRect(xi, 0, outside ? 2 : 1, STRIP);
+    ga.fillRect(Math.round(passLeft), MARK_Y + 2, width, 1);
 
-    ga.beginPath();
-    ga.moveTo(xi - 5, 10);
-    ga.lineTo(xi + 5, 10);
-    ga.lineTo(xi, 3);
-    ga.closePath();
-    ga.fill();
-    ga.strokeStyle = 'rgba(30, 14, 4, .8)';
-    ga.lineWidth = 1;
-    ga.stroke();
-  }
+    if (hoverEdge === 'lo' && imgLowerHover) ga.drawImage(imgLowerHover, Math.round(passLeft) - imgLowerHover.width, MARK_Y);
+    else if (imgLower) ga.drawImage(imgLower, Math.round(passLeft) - imgLower.width, MARK_Y);
+    else grip(ga, passLeft, -1);
 
-  /* passband geometry plus grab positions; a narrow band still gets two
-     handles far enough apart to pull */
-  function handles(st) {
-    const xOf = (f) => ((f - (st.center - st.span / 2)) / st.span) * AXIS_W;
-    const xl = xOf(st.raw + st.lo);
-    const xh = xOf(st.raw + st.hi);
-    const left = Math.min(xl, xh);
-    const right = Math.max(xl, xh);
-    const cx = (left + right) / 2;
-    const wide = right - left >= 14;
-    return {
-      xOf,
-      left,
-      right,
-      cx,
-      hl: wide ? left : cx - 10,
-      hr: wide ? right : cx + 10,
-    };
+    if (hoverEdge === 'hi' && imgUpperHover) ga.drawImage(imgUpperHover, Math.round(passRight), MARK_Y);
+    else if (imgUpper) ga.drawImage(imgUpper, Math.round(passRight), MARK_Y);
+    else grip(ga, passRight, 1);
+
+    if (imgCarrier) {
+      ga.drawImage(imgCarrier, Math.round(cx), MARK_Y);
+    } else {
+      ga.fillStyle = '#ffff00';
+      ga.fillRect(Math.round(cx), MARK_Y, 1, MARK_H);
+    }
   }
 
   function grip(ctx, x, dir) {
-    const y = 10;
+    const y = MARK_Y + MARK_H / 2;
     ctx.fillStyle = 'rgba(248, 252, 0, .95)';
     ctx.beginPath();
     ctx.moveTo(x, y - 7);
@@ -608,16 +588,6 @@
 
   /* ---------- input ---------- */
 
-  function axisX(clientX) {
-    if (!axis) return 0;
-    const r = axis.getBoundingClientRect();
-    return ((clientX - r.left) / r.width) * AXIS_W;
-  }
-
-  function xOfFreq(freq, st) {
-    return ((freq - (st.center - st.span / 2)) / st.span) * AXIS_W;
-  }
-
   function freqAtX(clientX, el) {
     const st = state();
     if (!st || !el) return null;
@@ -626,17 +596,28 @@
     return st.center - st.span / 2 + frac * st.span;
   }
 
-  function axisHit(clientX) {
+  function axisHit(clientX, clientY) {
     const st = state();
     if (!st || !axis) return 'tune';
-    const x = axisX(clientX);
-    const m = handles(st);
-    const xa = m.xOf(st.raw);
+    const r = axis.getBoundingClientRect();
+    const x = ((clientX - r.left) / r.width) * AXIS_W;
+    const y = ((clientY - r.top) / r.height) * AXIS;
 
-    if (Math.abs(x - xa) <= 6) return 'bar';
-    if (Math.abs(x - m.hl) <= 7) return 'lo';
-    if (Math.abs(x - m.hr) <= 7) return 'hi';
-    if (x > m.hl && x < m.hr) return 'bar';
+    /* the receiver's markers only exist inside their 18px strip */
+    if (y < MARK_Y || y > MARK_Y + MARK_H) return 'tune';
+
+    const ppk = st.span / AXIS_W;
+    const startPx = Math.round(st.lo / ppk);
+    const width = Math.max(1, Math.round(st.hi / ppk) - startPx + 1);
+    const cx = (st.raw - st.center) / ppk + AXIS_W / 2;
+    const left = cx + startPx;
+    const right = left + width;
+
+    /* the carrier sits above the edges (z-index:2 in the receiver's page) */
+    if (Math.abs(x - cx) <= 1.5) return 'bar';
+    if (x >= left - 11 && x < left) return 'lo';
+    if (x > right && x <= right + 11) return 'hi';
+    if (x >= left && x <= right) return 'bar';
     return 'tune';
   }
 
@@ -724,7 +705,7 @@
     try { axis.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
     const r = axis.getBoundingClientRect();
     axisDrag = {
-      hit: axisHit(e.clientX),
+      hit: axisHit(e.clientX, e.clientY),
       startX: e.clientX,
       span: st.span,
       raw0: st.raw,
@@ -753,9 +734,19 @@
 
   function onAxisHover(e) {
     if (axisDrag) return;
-    const hit = axisHit(e.clientX);
-    axis.style.cursor = hit === 'lo' || hit === 'hi' ? 'ew-resize'
-      : hit === 'bar' ? 'move' : 'default';
+    const hit = axisHit(e.clientX, e.clientY);
+    const edge = hit === 'lo' ? 'lo' : hit === 'hi' ? 'hi' : null;
+    axis.style.cursor = 'default';
+    if (edge !== hoverEdge) {
+      hoverEdge = edge;
+      drawAxis(state());
+    }
+  }
+
+  function onAxisLeave() {
+    if (!hoverEdge) return;
+    hoverEdge = null;
+    drawAxis(state());
   }
 
   function onAxisWheel(e) {
@@ -790,8 +781,11 @@
       img.onload = () => { set(img); syncReadout(); };
       img.src = src;
     };
+    loadImg('/sdr/carrier.png', (i) => { imgCarrier = i; });
     loadImg('/sdr/edgelower.png', (i) => { imgLower = i; });
     loadImg('/sdr/edgeupper.png', (i) => { imgUpper = i; });
+    loadImg('/sdr/edgelowerbb.png', (i) => { imgLowerHover = i; });
+    loadImg('/sdr/edgeupperbb.png', (i) => { imgUpperHover = i; });
 
     g.fillStyle = '#0b0805';
     g.fillRect(0, 0, RW, H);
@@ -834,6 +828,7 @@
     axis.addEventListener('pointerup', () => { axisDrag = null; });
     axis.addEventListener('pointercancel', () => { axisDrag = null; });
     axis.addEventListener('pointermove', (e) => { if (!axisDrag) onAxisHover(e); });
+    axis.addEventListener('pointerleave', onAxisLeave);
     axis.addEventListener('wheel', onAxisWheel, { passive: false });
 
     const fullBtn = root.document.getElementById('wfFull');
