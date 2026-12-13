@@ -305,9 +305,11 @@
     /* station switched band: adopt its own zoom/start once */
     if (b && b.band !== lastBand) {
       lastBand = b.band;
-      view = { zoom: b.zoom, start: b.start };
       mode = b.mode;
-      connect(view.zoom, view.start);
+      if (b.zoom !== view.zoom || b.start !== view.start) {
+        view = { zoom: b.zoom, start: b.start };
+        connect(view.zoom, view.start);
+      }
     }
 
     syncReadout();

@@ -1049,7 +1049,7 @@ function updateSdrStatus() {
     sdrStatusEl.textContent = 'audio ' + ctx + ' · ws ' + wsId + ' · ' + muted +
       (tap ? ' · tap ' + tap.silent.gain.value : '');
 
-    if (!wfStarted && window.WF && w && w.bi && w.bi[w.band]) {
+    if (!wfStarted && window.WF) {
       wfStarted = true;
       WF.start();
     }
@@ -1059,3 +1059,4 @@ function updateSdrStatus() {
 }
 
 setInterval(updateSdrStatus, 1000);
+updateSdrStatus();
