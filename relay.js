@@ -9,12 +9,17 @@ const http = require('http');
 const net = require('net');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { spawn } = require('child_process');
 
 const PORT = Number(process.argv[2] || process.env.PORT || 8791);
 const TARGET_HOST = 'websdr.ewi.utwente.nl';
 const TARGET_PORT = 8901;
 const TARGET_ORIGIN = 'http://' + TARGET_HOST + ':' + TARGET_PORT;
 const ROOT = __dirname;
+
+const WHISPER_BIN = process.env.WHISPER_BIN || 'C:\\Work\\whisper.cpp\\build-vulkan\\bin\\whisper-cli.exe';
+const WHISPER_MODEL = process.env.WHISPER_MODEL || 'C:\\Work\\gguf\\whisper\\ggml-large-v3-turbo.bin';
 
 const STATIC = new Set(['/', '/index.html', '/app.js', '/style.css', '/cw.js', '/rtty.js', '/tap.js']);
 const MIME = {
@@ -100,8 +105,55 @@ function proxyHttp(req, res) {
   req.pipe(preq);
 }
 
+function handleAsr(req, res) {
+  const chunks = [];
+  req.on('data', (c) => chunks.push(c));
+  req.on('end', () => {
+    const buf = Buffer.concat(chunks);
+    if (!buf.length) {
+      res.writeHead(400);
+      res.end('empty body');
+      return;
+    }
+    const tmp = path.join(os.tmpdir(), 'asr-' + process.pid + '-' + Date.now() + '.wav');
+    fs.writeFileSync(tmp, buf);
+
+    const t0 = Date.now();
+    const child = spawn(WHISPER_BIN, ['-m', WHISPER_MODEL, '-l', 'auto', '-f', tmp, '-nt']);
+    let out = '';
+    let err = '';
+    const timer = setTimeout(() => { try { child.kill(); } catch (e) { /* ignore */ } }, 300000);
+
+    child.stdout.on('data', (d) => { out += d; });
+    child.stderr.on('data', (d) => { err += d; });
+    child.on('error', (e) => {
+      clearTimeout(timer);
+      fs.unlink(tmp, () => {});
+      res.writeHead(502, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ ok: false, error: e.message }));
+    });
+    child.on('close', (code) => {
+      clearTimeout(timer);
+      fs.unlink(tmp, () => {});
+      const lm = /auto-detected language:\s*([a-z]{2,3})/i.exec(err);
+      const text = out.split('\n').map((s) => s.trim()).filter(Boolean).join(' ');
+      res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({
+        ok: code === 0,
+        language: lm ? lm[1] : null,
+        text,
+        ms: Date.now() - t0,
+      }));
+    });
+  });
+}
+
 const server = http.createServer((req, res) => {
   const pathname = req.url.split('?')[0];
+  if (pathname === '/asr' && req.method === 'POST') {
+    handleAsr(req, res);
+    return;
+  }
   if (STATIC.has(pathname)) {
     serveStatic(pathname, res);
     return;

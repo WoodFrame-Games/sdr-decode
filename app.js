@@ -672,9 +672,7 @@ obsSaveBtn.addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
-/* ---------- PCM tap from the relayed receiver ---------- */
-
-window.addEventListener('message', (e) => {
+/* ---------- PCM tap from the relayed receiver ---------- */window.addEventListener('message', (e) => {
   const d = e.data;
   if (!d || d.type !== 'sdr-pcm' || !Array.isArray(d.samples)) return;
   if (!liveDecoder) {
@@ -685,3 +683,43 @@ window.addEventListener('message', (e) => {
   }
   liveDecoder.feed(Float32Array.from(d.samples));
 });
+
+/* ---------- speech to text (relay /asr -> whisper.cpp) ---------- */
+
+const speechBtn = document.getElementById('speechBtn');
+
+function encodeWav(samples, rate) {
+  const n = samples.length;
+  const ab = new ArrayBuffer(44 + n * 2);
+  const dv = new DataView(ab);
+  const wr = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  wr(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); wr(8, 'WAVE');
+  wr(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true);
+  wr(36, 'data'); dv.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) dv.setInt16(44 + i * 2, Math.max(-1, Math.min(1, samples[i])) * 32767, true);
+  return new Blob([ab], { type: 'audio/wav' });
+}
+
+async function transcribe() {
+  aiOut.hidden = false;
+  if (!liveBuffer || !liveBufferFs) {
+    aiOut.textContent = 'сначала LIVE: нужен звук приёмника';
+    return;
+  }
+  aiOut.textContent = 'слушаю ' + (liveBuffer.length / liveBufferFs).toFixed(0) + ' с…';
+  speechBtn.disabled = true;
+  try {
+    const res = await fetch('/asr', { method: 'POST', body: encodeWav(liveBuffer, liveBufferFs) });
+    if (!res.ok) throw new Error('HTTP ' + res.status + ': ' + (await res.text()).slice(0, 160));
+    const data = await res.json();
+    aiOut.textContent = 'язык: ' + (data.language || '?') + ' · ' + data.ms + ' мс\n' +
+      (data.text || '(речи не разобрал)');
+  } catch (e) {
+    aiOut.textContent = 'ASR: ' + e.message + '\n\nНужен запуск через relay (node relay.js) и живой захват звука.';
+  } finally {
+    speechBtn.disabled = false;
+  }
+}
+
+speechBtn.addEventListener('click', transcribe);
