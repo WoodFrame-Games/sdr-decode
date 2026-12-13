@@ -67,6 +67,8 @@
   let kiwiZoom = 3;            /* 8 strips of 3.75 MHz */
   let kiwiTarget = 0;
   let kiwiCycle = null;
+  let kiwiMode = 'strips';     /* 'view' = refine the current window, 'strips' = mosaic */
+  let kiwiViewTicks = 0;
   let kiwiDmin = -110;
   let kiwiDmax = -30;
   const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null };
@@ -614,6 +616,7 @@
       sendTimer = null;
       sendView();
     }, 60);
+    if (sourceType === 'kiwi' && strips.length) kiwiRequestView();
     scheduleRedraw();
   }
 
@@ -779,14 +782,49 @@
     kiwiTarget = 0;
   }
 
+  function kiwiSendViewCommand() {
+    if (!kiwiSock || kiwiSock.readyState !== 1) return;
+    const st = state();
+    const zoom = Math.max(0, Math.min(14, Math.round(want.zoom)));
+    const cf = st ? st.center : want.cf;
+    try { kiwiSock.send(JSON.stringify({ zoom, cf })); } catch (e) { /* ignore */ }
+  }
+
+  function kiwiRequestView() {
+    kiwiMode = 'view';
+    kiwiViewTicks = 10;          /* ~3 s of detailed rows for the current window */
+    kiwiSendViewCommand();
+  }
+
   function startKiwiCycle() {
     if (kiwiCycle || !strips.length) return;
+    kiwiMode = 'view';
+    kiwiViewTicks = 10;
+    kiwiSendViewCommand();
+
     kiwiCycle = setInterval(() => {
       if (!running || sourceType !== 'kiwi' || !strips.length) return;
       if (!kiwiSock || kiwiSock.readyState !== 1) return;
+
+      if (kiwiMode === 'view') {
+        kiwiViewTicks--;
+        if (kiwiViewTicks > 0) return;
+        kiwiMode = 'strips';
+        kiwiTarget = 0;
+        const s = strips[0];
+        try { kiwiSock.send(JSON.stringify({ zoom: s.zoom, cf: s.cf })); } catch (e) { /* ignore */ }
+        return;
+      }
+
       kiwiTarget = (kiwiTarget + 1) % strips.length;
       const s = strips[kiwiTarget];
       try { kiwiSock.send(JSON.stringify({ zoom: s.zoom, cf: s.cf })); } catch (e) { /* ignore */ }
+
+      if (kiwiTarget === strips.length - 1) {
+        kiwiMode = 'view';
+        kiwiViewTicks = 10;
+        kiwiSendViewCommand();
+      }
     }, 300);
   }
 
@@ -852,7 +890,13 @@
         }
 
         const s = strips[kiwiTarget];
-        if (s) {
+        if (kiwiMode === 'view') {
+          const st = state();
+          if (st) {
+            fgRows.push({ t: Date.now(), b, lo: st.center - st.span / 2, span: st.span });
+            if (fgRows.length > MAX_ROWS) fgRows.shift();
+          }
+        } else if (s) {
           s.rows.push({ t: Date.now(), b, lo: s.lo, span: s.span });
           if (s.rows.length > 300) s.rows.shift();
         }
