@@ -256,7 +256,6 @@ body {
   border-radius: 4px;
   background: #0b0805;
   cursor: grab;
-  image-rendering: pixelated;
   touch-action: none;
 }
 #wfCanvas:active { cursor: grabbing; }
@@ -265,7 +264,6 @@ body {
   display: block;
   width: 100%;
   height: 44px;
-  image-rendering: pixelated;
   cursor: crosshair;
   touch-action: none;
 }

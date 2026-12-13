@@ -1,16 +1,28 @@
 'use strict';
 
 /* Own waterfall, scale, pan/zoom and receiver controls.
-   Rows come from relay /wf, which decodes the receiver's compressed stream.
-   The view (zoom + start) is kept here, not in the receiver's canvas, so it
-   works with the receiver iframe hidden and survives their canvas clears. */
+
+   Data: two streams from relay /wf run at the same time.
+   - background: whole band, zoom 0, never retuned, so nothing outside the
+     current window is ever lost;
+   - foreground: the window currently being viewed, with full server-side
+     resolution.
+   Every stream row is stored with the frequency window it belongs to, so the
+   canvas can be re-composed for any view from everything captured so far.
+
+   Rendering: rows are composed per pixel (foreground wins where it has data,
+   background fills the rest) and upscaled with linear interpolation. */
 
 (function (root) {
 
-  const WIDTH = 1024;
+  const DATA = 1024;         /* bins per row from the receiver */
+  const RW = 2048;           /* canvas width: 2 render pixels per bin */
   const H = 200;
   const AXIS = 44;
+  const AXIS_W = 1024;
   const STRIP = 18;          /* marker strip height, like the receiver's scale */
+  const DT = 100;            /* ms per waterfall row */
+  const FG_FRESH = 400;      /* how old a foreground row may be for "now" */
 
   const BANDS = [
     { label: '49m', min: 5900, max: 6200 },
@@ -34,30 +46,39 @@
   let bandRow = null;
   let modeRow = null;
 
-  let ws = null;
+  let lut = null;
+  let mode = 'USB';
+
+  /* view = confirmed by the receiver (row mapping for the foreground stream)
+     want = requested (labels, gestures, redraw target) */
+  let view = { zoom: 0, start: 0 };
+  let want = { zoom: 0, start: 0 };
+  let fgView = { zoom: 0, start: 0 };
+  let lastBand = null;
+
+  let bgSock = null;
+  let fgSock = null;
   let running = false;
   let ready = false;
   let rows = 0;
-  let lut = null;
+
+  const bgRows = [];
+  const fgRows = [];
+  const MAX_ROWS = 600;
+
   let drag = null;
-  let mode = 'USB';
-
-  /* rows kept in power values plus the window they were captured in, so a
-     zoom or pan can be re-drawn over the existing history at once */
-  const history = [];
-
-  /* our view of the band, in the receiver's own units:
-     view = confirmed by the receiver (used to map rows to frequencies)
-     want = requested (labels, gestures) */
-  let view = { zoom: 0, start: 0 };
-  let want = { zoom: 0, start: 0 };
-  let lastBand = null;
+  let axisDrag = null;
   let sendTimer = null;
 
-  /* receiver's own marker images, so the scale looks the same */
+  let lastRedraw = 0;
+  let redrawTimer = null;
+  let tickTimer = null;
+  let lastAppendedData = 0;
+
   let imgCarrier = null;
   let imgLower = null;
   let imgUpper = null;
+  let lastRenderMs = 0;
 
   function frame() {
     return root.document.getElementById('sdr');
@@ -95,23 +116,21 @@
     }
   }
 
-  /* frequency window described by a zoom/start pair */
   function windowFor(b, zoom, start) {
     const span = b.samplerate / Math.pow(2, zoom);
-    const unit = b.samplerate / Math.pow(2, b.maxzoom) / WIDTH;
+    const unit = b.samplerate / Math.pow(2, b.maxzoom) / DATA;
     const center = b.centerfreq - b.samplerate / 2 + start * unit + span / 2;
     return { center, span };
   }
 
-  /* start value that puts the given frequency at the window centre */
   function startFor(b, zoom, freq) {
     const span = b.samplerate / Math.pow(2, zoom);
-    const unit = b.samplerate / Math.pow(2, b.maxzoom) / WIDTH;
+    const unit = b.samplerate / Math.pow(2, b.maxzoom) / DATA;
     const align = Math.pow(2, b.maxzoom - zoom);
     let start = (freq - b.centerfreq + b.samplerate / 2 - span / 2) / unit;
     start = Math.round(start / align) * align;
 
-    const maxStart = (WIDTH << b.maxzoom) - (WIDTH << (b.maxzoom - zoom));
+    const maxStart = (DATA << b.maxzoom) - (DATA << (b.maxzoom - zoom));
     if (!isFinite(start)) return 0;
     return Math.max(0, Math.min(maxStart, start));
   }
@@ -120,7 +139,6 @@
     return viewState(want);
   }
 
-  /* geometry of a requested view: labels, gestures and redraw target */
   function viewState(v) {
     const b = bandInfo();
     if (!b) return null;
@@ -162,64 +180,148 @@
     return out;
   }
 
-  function paintRow(row) {
-    if (!g) return;
-    const st = viewState(view);
-    if (st) {
-      history.push({ b: Uint8Array.from(row), lo: st.center - st.span / 2, span: st.span });
-      if (history.length > H) history.shift();
-    }
-
-    /* newest row at the bottom edge: history moves up */
-    g.drawImage(canvas, 0, 1, WIDTH, H - 1, 0, 0, WIDTH, H - 1);
-    const img = g.createImageData(WIDTH, 1);
-    const px = new Uint32Array(img.data.buffer);
-    for (let i = 0; i < WIDTH; i++) px[i] = lut[row[i] & 0xff];
-    g.putImageData(img, 0, H - 1);
-    rows++;
+  /* linear interpolation inside one stored row */
+  function sampleRow(e, f) {
+    const pos = ((f - e.lo) / e.span) * DATA - 0.5;
+    const i = Math.floor(pos);
+    const frac = pos - i;
+    const a = e.b[i < 0 ? 0 : i >= DATA ? DATA - 1 : i];
+    const j = i + 1;
+    const b = e.b[j < 0 ? 0 : j >= DATA ? DATA - 1 : j];
+    return a + (b - a) * frac;
   }
 
-  /* repaint the kept rows into the current frequency window */
-  function redrawHistory(st) {
+  /* last row not newer than t */
+  function rowAt(list, t) {
+    if (!list.length) return null;
+    if (t < list[0].t - DT * 3) return null;
+    if (t >= list[list.length - 1].t) return list[list.length - 1];
+    let lo = 0;
+    let hi = list.length - 1;
+    while (lo < hi) {
+      const mid = (lo + hi + 1) >> 1;
+      if (list[mid].t <= t) lo = mid;
+      else hi = mid - 1;
+    }
+    return list[lo];
+  }
+
+  function covers(e, f) {
+    return e && f >= e.lo && f <= e.lo + e.span;
+  }
+
+  /* value for frequency f at time t: foreground detail, background elsewhere */
+  function valueAt(t, f, freshFg) {
+    const fg = rowAt(fgRows, t);
+    if (fg && covers(fg, f) && (!freshFg || t - fg.t <= FG_FRESH)) return sampleRow(fg, f);
+    const bg = rowAt(bgRows, t);
+    if (bg && covers(bg, f)) return sampleRow(bg, f);
+    return 0;
+  }
+
+  /* repaint the whole visible history for the current view */
+  function renderAll() {
     if (!g) return;
-    const img = g.createImageData(WIDTH, H);
+    const started = (root.performance && root.performance.now) ? root.performance.now() : 0;
+    const st = state();
+    const img = g.createImageData(RW, H);
     const px = new Uint32Array(img.data.buffer);
 
     if (st && st.span) {
-      const newLo = st.center - st.span / 2;
-      const rowsKept = history.slice(-H);
-      const top = H - rowsKept.length;
-      for (let r = 0; r < rowsKept.length; r++) {
-        const h = rowsKept[r];
-        const dst = (top + r) * WIDTH;
-        const k = WIDTH / h.span;
-        for (let x = 0; x < WIDTH; x++) {
-          const f = newLo + ((x + 0.5) / WIDTH) * st.span;
-          const sx = Math.round((f - h.lo) * k - 0.5);
-          px[dst + x] = sx >= 0 && sx < WIDTH ? lut[h.b[sx]] : 0xff000000;
+      const lo = st.center - st.span / 2;
+      const now = Date.now();
+
+      let bi = 0;
+      let fi = 0;
+      const bgStart = bgRows.length ? bgRows[0].t : Infinity;
+      const fgStart = fgRows.length ? fgRows[0].t : Infinity;
+
+      for (let y = 0; y < H; y++) {
+        const t = now - (H - 1 - y) * DT;
+        while (bi + 1 < bgRows.length && bgRows[bi + 1].t <= t) bi++;
+        while (fi + 1 < fgRows.length && fgRows[fi + 1].t <= t) fi++;
+        const bg = bgRows.length && t >= bgStart - DT * 3 ? bgRows[bi] : null;
+        const fg = fgRows.length && t >= fgStart - DT * 3 ? fgRows[fi] : null;
+        const bgLo = bg ? bg.lo : 0;
+        const bgSpan = bg ? bg.span : 1;
+        const fgLo = fg ? fg.lo : 0;
+        const fgSpan = fg ? fg.span : 1;
+        const dst = y * RW;
+
+        for (let x = 0; x < RW; x++) {
+          const f = lo + ((x + 0.5) / RW) * st.span;
+          let v = 0;
+          if (fg && f >= fgLo && f <= fgLo + fgSpan) {
+            const pos = ((f - fgLo) / fgSpan) * DATA - 0.5;
+            const i = Math.floor(pos);
+            const frac = pos - i;
+            const i0 = i < 0 ? 0 : i >= DATA ? DATA - 1 : i;
+            const i1 = i + 1 < 0 ? 0 : i + 1 >= DATA ? DATA - 1 : i + 1;
+            v = fg.b[i0] + (fg.b[i1] - fg.b[i0]) * frac;
+          } else if (bg && f >= bgLo && f <= bgLo + bgSpan) {
+            const pos = ((f - bgLo) / bgSpan) * DATA - 0.5;
+            const i = Math.floor(pos);
+            const frac = pos - i;
+            const i0 = i < 0 ? 0 : i >= DATA ? DATA - 1 : i;
+            const i1 = i + 1 < 0 ? 0 : i + 1 >= DATA ? DATA - 1 : i + 1;
+            v = bg.b[i0] + (bg.b[i1] - bg.b[i0]) * frac;
+          }
+          px[dst + x] = lut[v < 0 ? 0 : v > 255 ? 255 : Math.round(v)];
         }
       }
     }
-
     g.putImageData(img, 0, 0);
+    lastRenderMs = ((root.performance && root.performance.now) ? root.performance.now() : 0) - started;
   }
-
-  let lastRedraw = 0;
-  let redrawTimer = null;
 
   function scheduleRedraw() {
     const wait = 45 - (Date.now() - lastRedraw);
     if (wait <= 0) {
       lastRedraw = Date.now();
-      redrawHistory(state());
+      renderAll();
       return;
     }
     if (redrawTimer) return;
     redrawTimer = setTimeout(() => {
       redrawTimer = null;
       lastRedraw = Date.now();
-      redrawHistory(state());
+      renderAll();
     }, wait);
+  }
+
+  /* one row of scrolling: newest data at the bottom edge */
+  function scroll() {
+    if (!g || !bgRows.length) return;
+
+    g.drawImage(canvas, 0, 1, RW, H - 1, 0, 0, RW, H - 1);
+
+    const st = state();
+    if (!st) return;
+    const lo = st.center - st.span / 2;
+    const now = Date.now();
+    const img = g.createImageData(RW, 1);
+    const px = new Uint32Array(img.data.buffer);
+    for (let x = 0; x < RW; x++) {
+      const f = lo + ((x + 0.5) / RW) * st.span;
+      const v = valueAt(now, f, true);
+      px[x] = lut[v < 0 ? 0 : v > 255 ? 255 : Math.round(v)];
+    }
+    g.putImageData(img, 0, H - 1);
+    rows++;
+  }
+
+  /* rows scroll at a fixed cadence whenever new data has arrived */
+  function tick() {
+    if (!running) return;
+    const lastData = Math.max(
+      bgRows.length ? bgRows[bgRows.length - 1].t : 0,
+      fgRows.length ? fgRows[fgRows.length - 1].t : 0
+    );
+    if (lastData > lastAppendedData) {
+      lastAppendedData = lastData;
+      scroll();
+    }
+    tickTimer = setTimeout(tick, DT);
   }
 
   function fmt(f) {
@@ -229,9 +331,9 @@
   function drawAxis(st) {
     if (!ga) return;
     ga.setTransform(1, 0, 0, 1, 0, 0);
-    ga.clearRect(0, 0, WIDTH, AXIS);
+    ga.clearRect(0, 0, AXIS_W, AXIS);
     ga.fillStyle = '#0b0805';
-    ga.fillRect(0, 0, WIDTH, AXIS);
+    ga.fillRect(0, 0, AXIS_W, AXIS);
     ga.font = '10px "Courier New", monospace';
     ga.textBaseline = 'middle';
     ga.textAlign = 'center';
@@ -250,24 +352,23 @@
     ga.fillStyle = 'rgba(203, 181, 140, .85)';
 
     for (let f = first; f <= hi; f += step) {
-      const x = ((f - lo) / (hi - lo)) * WIDTH;
+      const x = ((f - lo) / (hi - lo)) * AXIS_W;
       ga.beginPath();
       ga.moveTo(x, STRIP);
       ga.lineTo(x, STRIP + 6);
       ga.stroke();
       const label = st.span > 2000 ? (f / 1000).toFixed(1) : f.toFixed(0);
-      ga.fillText(label, Math.max(18, Math.min(WIDTH - 18, x)), AXIS - 9);
+      ga.fillText(label, Math.max(18, Math.min(AXIS_W - 18, x)), AXIS - 9);
     }
 
-    /* markers live in the strip just under the waterfall, like the receiver's
-       own scale: yellow passband line, yellow carrier line, edge arrows */
-    const xOf = (f) => ((f - lo) / st.span) * WIDTH;
+    /* markers: yellow passband line, yellow carrier line, edge arrows */
+    const xOf = (f) => ((f - lo) / st.span) * AXIS_W;
     const xl = xOf(st.raw + st.lo);
     const xh = xOf(st.raw + st.hi);
     const left = Math.min(xl, xh);
     const right = Math.max(xl, xh);
 
-    if (right >= 0 && left <= WIDTH && right - left >= 0.5) {
+    if (right >= 0 && left <= AXIS_W && right - left >= 0.5) {
       ga.fillStyle = '#ffff00';
       ga.fillRect(left, 2, Math.max(1, right - left), 1);
       if (imgLower) ga.drawImage(imgLower, Math.round(left) - imgLower.width, 0);
@@ -277,7 +378,7 @@
     }
 
     const xa = Math.round(xOf(st.raw));
-    if (xa >= -3 && xa <= WIDTH + 3) {
+    if (xa >= -3 && xa <= AXIS_W + 3) {
       if (imgCarrier) {
         ga.drawImage(imgCarrier, xa, 0);
       } else {
@@ -287,7 +388,6 @@
     }
   }
 
-  /* small arrow-shaped grab handle on a passband edge */
   function grip(ctx, x, dir) {
     const y = 10;
     ctx.fillStyle = 'rgba(248, 252, 0, .95)';
@@ -366,9 +466,8 @@
   }
 
   function zoomFull() {
-    const b = bandInfo();
     setView(0, 0);
-    if (b) syncReadout();
+    syncReadout();
   }
 
   function showBand(band) {
@@ -388,31 +487,29 @@
     updateReadout(st);
   }
 
-  /* ---------- stream ---------- */
+  /* ---------- streams ---------- */
 
-  function connect() {
-    if (!running) return;
-    if (ws) {
-      try { ws.close(); } catch (e) { /* ignore */ }
-      ws = null;
-    }
-
+  function openStream(kind) {
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    const sock = new WebSocket(proto + location.host + '/wf?zoom=' + view.zoom + '&start=' + view.start);
+    const qs = kind === 'bg'
+      ? '?zoom=0&start=0&bg=1'
+      : '?zoom=' + want.zoom + '&start=' + want.start;
+
+    const sock = new WebSocket(proto + location.host + '/wf' + qs);
     sock.binaryType = 'arraybuffer';
-    ws = sock;
 
     sock.onmessage = (e) => {
       if (typeof e.data === 'string') {
         if (e.data === 'ready') {
           ready = true;
-          sendView();
+          if (kind === 'fg') sendView();
           return;
         }
+        if (kind !== 'fg') return;
         try {
           const msg = JSON.parse(e.data);
           if (msg && Number.isFinite(msg.zoom) && Number.isFinite(msg.start)) {
-            /* the receiver quantises start; follow what it really shows */
+            fgView = { zoom: msg.zoom, start: msg.start };
             view = { zoom: msg.zoom, start: msg.start };
             if (msg.zoom === want.zoom) want = { zoom: msg.zoom, start: msg.start };
             scheduleRedraw();
@@ -421,21 +518,45 @@
         } catch (err) { /* not ours */ }
         return;
       }
+
       const row = new Uint8Array(e.data);
-      if (row.length === WIDTH) paintRow(row);
+      if (row.length !== DATA) return;
+
+      const b = bandInfo();
+      if (!b) return;
+
+      if (kind === 'bg') {
+        bgRows.push({
+          t: Date.now(),
+          b: row,
+          lo: b.centerfreq - b.samplerate / 2,
+          span: b.samplerate,
+        });
+        if (bgRows.length > MAX_ROWS) bgRows.shift();
+        return;
+      }
+
+      const w = windowFor(b, fgView.zoom, fgView.start);
+      fgRows.push({ t: Date.now(), b: row, lo: w.center - w.span / 2, span: w.span });
+      if (fgRows.length > MAX_ROWS) fgRows.shift();
     };
 
     sock.onclose = () => {
-      ready = false;
       if (!running) return;
-      setTimeout(() => { if (running) connect(); }, 1500);
+      setTimeout(() => {
+        if (!running) return;
+        if (kind === 'bg') bgSock = openStream('bg');
+        else fgSock = openStream('fg');
+      }, 1500);
     };
+
+    return sock;
   }
 
   function sendView() {
-    if (!ws || ws.readyState !== 1) return;
+    if (!fgSock || fgSock.readyState !== 1) return;
     try {
-      ws.send(JSON.stringify({ zoom: want.zoom, start: want.start }));
+      fgSock.send(JSON.stringify({ zoom: want.zoom, start: want.start }));
     } catch (e) { /* socket closing */ }
   }
 
@@ -449,6 +570,7 @@
       mode = b.mode;
       if (b.zoom !== view.zoom || b.start !== view.start) {
         view = { zoom: b.zoom, start: b.start };
+        fgView = { zoom: b.zoom, start: b.start };
         want = { zoom: b.zoom, start: b.start };
         sendView();
         scheduleRedraw();
@@ -464,11 +586,11 @@
   function axisX(clientX) {
     if (!axis) return 0;
     const r = axis.getBoundingClientRect();
-    return ((clientX - r.left) / r.width) * WIDTH;
+    return ((clientX - r.left) / r.width) * AXIS_W;
   }
 
   function xOfFreq(freq, st) {
-    return ((freq - (st.center - st.span / 2)) / st.span) * WIDTH;
+    return ((freq - (st.center - st.span / 2)) / st.span) * AXIS_W;
   }
 
   function freqAtX(clientX, el) {
@@ -479,7 +601,6 @@
     return st.center - st.span / 2 + frac * st.span;
   }
 
-  /* which part of the scale strip is under the pointer */
   function axisHit(clientX) {
     const st = state();
     if (!st || !axis) return 'tune';
@@ -497,8 +618,6 @@
     if (Math.abs(x - xa) <= 8) return 'bar';
     return 'tune';
   }
-
-  /* ---------- waterfall: drag pans the view, click tunes ---------- */
 
   function onPointerDown(e) {
     if (!canvas) return;
@@ -533,7 +652,6 @@
     if (!drag.base || !drag.span) return;
     const perPixel = drag.span / drag.width;
     setView(drag.zoom, startFor(drag.base, drag.zoom, drag.center - dx * perPixel));
-    syncReadout();
   }
 
   function onPointerUp(e) {
@@ -560,12 +678,24 @@
     const z = Math.max(0, Math.min(st.maxzoom, st.zoom + (e.deltaY < 0 ? 1 : -1)));
     if (z === st.zoom) return;
     setView(z, startFor(st.base, z, anchor));
-    syncReadout();
   }
 
-  /* ---------- scale strip: click/drag tunes, arrows stretch the filter ---------- */
+  function zoomBy(dir) {
+    const st = state();
+    if (!st) return;
+    const z = Math.max(0, Math.min(st.maxzoom, st.zoom + dir));
+    if (z === st.zoom) return;
+    const lo = st.center - st.span / 2;
+    const hi = st.center + st.span / 2;
+    const anchor = st.freq > lo && st.freq < hi ? st.freq : st.center;
+    setView(z, startFor(st.base, z, anchor));
+  }
 
-  let axisDrag = null;
+  function panBy(dir) {
+    const st = state();
+    if (!st) return;
+    setView(st.zoom, startFor(st.base, st.zoom, st.center + dir * st.span * 0.5));
+  }
 
   function onAxisDown(e) {
     const st = state();
@@ -614,25 +744,6 @@
     syncReadout();
   }
 
-  function zoomBy(dir) {
-    const st = state();
-    if (!st) return;
-    const z = Math.max(0, Math.min(st.maxzoom, st.zoom + dir));
-    if (z === st.zoom) return;
-    const lo = st.center - st.span / 2;
-    const hi = st.center + st.span / 2;
-    const anchor = st.freq > lo && st.freq < hi ? st.freq : st.center;
-    setView(z, startFor(st.base, z, anchor));
-    syncReadout();
-  }
-
-  function panBy(dir) {
-    const st = state();
-    if (!st) return;
-    setView(st.zoom, startFor(st.base, st.zoom, st.center + dir * st.span * 0.5));
-    syncReadout();
-  }
-
   /* ---------- setup ---------- */
 
   function start() {
@@ -645,11 +756,11 @@
     modeRow = root.document.getElementById('wfModes');
     if (!canvas || !axis) return;
 
+    if (canvas.width !== RW) canvas.width = RW;
     g = canvas.getContext('2d');
     ga = axis.getContext('2d');
     lut = buildLut();
 
-    /* the receiver's own marker pictures */
     const loadImg = (src, set) => {
       const img = new Image();
       img.onload = () => { set(img); syncReadout(); };
@@ -660,9 +771,9 @@
     loadImg('/sdr/edgeupper.png', (i) => { imgUpper = i; });
 
     g.fillStyle = '#0b0805';
-    g.fillRect(0, 0, WIDTH, H);
+    g.fillRect(0, 0, RW, H);
     ga.fillStyle = '#0b0805';
-    ga.fillRect(0, 0, WIDTH, AXIS);
+    ga.fillRect(0, 0, AXIS_W, AXIS);
 
     if (!bandRow.children.length) {
       for (const b of BANDS) {
@@ -718,38 +829,50 @@
     running = true;
     rows = 0;
     lastBand = null;
+    lastAppendedData = 0;
 
     const b = bandInfo();
     view = b ? { zoom: b.zoom, start: b.start } : { zoom: 0, start: 0 };
+    fgView = { zoom: view.zoom, start: view.start };
     want = { zoom: view.zoom, start: view.start };
     if (b) mode = b.mode;
     lastBand = b ? b.band : null;
-    connect();
+
+    bgSock = openStream('bg');
+    fgSock = openStream('fg');
+    tick();
     sync();
   }
 
   function stop() {
     running = false;
     ready = false;
-    if (sendTimer) {
-      clearTimeout(sendTimer);
-      sendTimer = null;
+    if (sendTimer) { clearTimeout(sendTimer); sendTimer = null; }
+    if (redrawTimer) { clearTimeout(redrawTimer); redrawTimer = null; }
+    if (tickTimer) { clearTimeout(tickTimer); tickTimer = null; }
+    for (const sock of [bgSock, fgSock]) {
+      if (sock) { try { sock.close(); } catch (e) { /* ignore */ } }
     }
-    if (ws) {
-      try { ws.close(); } catch (e) { /* ignore */ }
-      ws = null;
-    }
+    bgSock = null;
+    fgSock = null;
   }
 
   function clear() {
     if (!g) return;
-    history.length = 0;
+    bgRows.length = 0;
+    fgRows.length = 0;
+    lastAppendedData = 0;
     g.fillStyle = '#0b0805';
-    g.fillRect(0, 0, WIDTH, H);
+    g.fillRect(0, 0, RW, H);
     rows = 0;
   }
 
-  root.WF = { start, stop, clear, zoomFull, get ready() { return ready; }, setMode, showBand,
-    get view() { return { zoom: want.zoom, start: want.start, rows, ws: !!ws }; } };
+  root.WF = {
+    start, stop, clear, zoomFull, setMode, showBand,
+    get ready() { return ready; },
+    get view() { return { zoom: want.zoom, start: want.start, rows, ws: !!(bgSock && fgSock) }; },
+    get layers() { return { bg: bgRows.length, fg: fgRows.length }; },
+    get renderMs() { return +lastRenderMs.toFixed(1); },
+  };
 
 })(typeof window !== 'undefined' ? window : globalThis);
