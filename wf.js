@@ -259,15 +259,29 @@
     return out;
   }
 
+  /* Catmull-Rom sampling inside one stored row (smooth upscale) */
+  function sampleCubic(e, pos) {
+    const i = Math.floor(pos);
+    const t = pos - i;
+    let i0 = i - 1;
+    let i1 = i;
+    let i2 = i + 1;
+    let i3 = i + 2;
+    i0 = i0 < 0 ? 0 : i0 >= DATA ? DATA - 1 : i0;
+    i1 = i1 < 0 ? 0 : i1 >= DATA ? DATA - 1 : i1;
+    i2 = i2 < 0 ? 0 : i2 >= DATA ? DATA - 1 : i2;
+    i3 = i3 < 0 ? 0 : i3 >= DATA ? DATA - 1 : i3;
+    const p0 = e.b[i0];
+    const p1 = e.b[i1];
+    const p2 = e.b[i2];
+    const p3 = e.b[i3];
+    return p1 + 0.5 * t * (p2 - p0 + t * (2 * p0 - 5 * p1 + 4 * p2 - p3 + t * (3 * (p1 - p2) + p3 - p0)));
+  }
+
   /* linear interpolation inside one stored row */
   function sampleRow(e, f) {
     const pos = ((f - e.lo) / e.span) * DATA - 0.5;
-    const i = Math.floor(pos);
-    const frac = pos - i;
-    const a = e.b[i < 0 ? 0 : i >= DATA ? DATA - 1 : i];
-    const j = i + 1;
-    const b = e.b[j < 0 ? 0 : j >= DATA ? DATA - 1 : j];
-    return a + (b - a) * frac;
+    return sampleCubic(e, pos);
   }
 
   /* last row not newer than t */
@@ -331,19 +345,9 @@
           const f = lo + ((x + 0.5) / RW) * st.span;
           let v = 0;
           if (fg && f >= fgLo && f <= fgLo + fgSpan) {
-            const pos = ((f - fgLo) / fgSpan) * DATA - 0.5;
-            const i = Math.floor(pos);
-            const frac = pos - i;
-            const i0 = i < 0 ? 0 : i >= DATA ? DATA - 1 : i;
-            const i1 = i + 1 < 0 ? 0 : i + 1 >= DATA ? DATA - 1 : i + 1;
-            v = fg.b[i0] + (fg.b[i1] - fg.b[i0]) * frac;
+            v = sampleCubic(fg, ((f - fgLo) / fgSpan) * DATA - 0.5);
           } else if (bg && f >= bgLo && f <= bgLo + bgSpan) {
-            const pos = ((f - bgLo) / bgSpan) * DATA - 0.5;
-            const i = Math.floor(pos);
-            const frac = pos - i;
-            const i0 = i < 0 ? 0 : i >= DATA ? DATA - 1 : i;
-            const i1 = i + 1 < 0 ? 0 : i + 1 >= DATA ? DATA - 1 : i + 1;
-            v = bg.b[i0] + (bg.b[i1] - bg.b[i0]) * frac;
+            v = sampleCubic(bg, ((f - bgLo) / bgSpan) * DATA - 0.5);
           }
           px[dst + x] = lut[v < 0 ? 0 : v > 255 ? 255 : Math.round(v)];
         }
@@ -559,16 +563,8 @@
       if (zoom === want.zoom && param === want.start) return;
     }
 
-    /* zooming in should reveal fresh detail, not stretch the old, coarser rows */
-    if (zoom > want.zoom) {
-      bgRows.length = 0;
-      fgRows.length = 0;
-      rows = 0;
-      if (g) {
-        g.fillStyle = '#0b0805';
-        g.fillRect(0, 0, RW, H);
-      }
-    }
+    /* zooming keeps the captured history: it is rescaled, and fresh rows
+       refine it as they arrive */
 
     if (sourceType === 'kiwi') {
       want = { zoom, cf: param };
@@ -1008,7 +1004,7 @@
       const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2;
       a.z = a.z0 + (a.z1 - a.z0) * e;
       a.c = a.c0 + (a.c1 - a.c0) * e;
-      if (t - a.last > 30 || k === 1) {
+      if (t - a.last > 50 || k === 1) {
         a.last = t;
         renderAll();
         syncReadout();
