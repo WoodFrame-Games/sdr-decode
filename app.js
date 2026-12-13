@@ -672,9 +672,20 @@ obsSaveBtn.addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
-/* ---------- PCM tap from the relayed receiver ---------- */window.addEventListener('message', (e) => {
+/* ---------- PCM tap from the relayed receiver ---------- */
+
+const decodeBtn = document.getElementById('decodeBtn');
+let tapDecode = true;
+
+decodeBtn.addEventListener('click', () => {
+  tapDecode = !tapDecode;
+  decodeBtn.classList.toggle('off', !tapDecode);
+});
+
+window.addEventListener('message', (e) => {
   const d = e.data;
   if (!d || d.type !== 'sdr-pcm' || !Array.isArray(d.samples)) return;
+  if (!tapDecode) return;
   if (!liveDecoder) {
     liveDecoder = makeLive(d.rate, (s, fs) => current().run(s, fs), (text) => {
       out.textContent = text;
