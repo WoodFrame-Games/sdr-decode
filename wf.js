@@ -9,7 +9,7 @@
 
   const WIDTH = 1024;
   const H = 160;
-  const AXIS = 30;
+  const AXIS = 40;
   const STRIP = 18;          /* marker strip height, like the receiver's scale */
 
   const BANDS = [
@@ -45,7 +45,12 @@
   /* our view of the band, in the receiver's own units */
   let view = { zoom: 0, start: 0 };
   let lastBand = null;
-  let reloadTimer = null;
+  let sendTimer = null;
+
+  /* receiver's own marker images, so the scale looks the same */
+  let imgCarrier = null;
+  let imgLower = null;
+  let imgUpper = null;
 
   function frame() {
     return root.document.getElementById('sdr');
@@ -186,11 +191,11 @@
     for (let f = first; f <= hi; f += step) {
       const x = ((f - lo) / (hi - lo)) * WIDTH;
       ga.beginPath();
-      ga.moveTo(x, AXIS - 10);
-      ga.lineTo(x, AXIS - 4);
+      ga.moveTo(x, STRIP);
+      ga.lineTo(x, STRIP + 6);
       ga.stroke();
       const label = st.span > 2000 ? (f / 1000).toFixed(1) : f.toFixed(0);
-      ga.fillText(label, Math.max(18, Math.min(WIDTH - 18, x)), AXIS - 14);
+      ga.fillText(label, Math.max(18, Math.min(WIDTH - 18, x)), AXIS - 9);
     }
 
     /* markers live in the strip just under the waterfall, like the receiver's
@@ -202,18 +207,22 @@
     const right = Math.max(xl, xh);
 
     if (right >= 0 && left <= WIDTH && right - left >= 0.5) {
-      const y = 2;
-      ga.fillStyle = 'rgba(248, 252, 0, .9)';
-      ga.fillRect(left, y, Math.max(1, right - left), 1);
-
-      grip(ga, left, -1);
-      grip(ga, right, 1);
+      ga.fillStyle = '#ffff00';
+      ga.fillRect(left, 2, Math.max(1, right - left), 1);
+      if (imgLower) ga.drawImage(imgLower, Math.round(left) - imgLower.width, 0);
+      else grip(ga, left, -1);
+      if (imgUpper) ga.drawImage(imgUpper, Math.round(right), 0);
+      else grip(ga, right, 1);
     }
 
     const xa = Math.round(xOf(st.raw));
     if (xa >= -3 && xa <= WIDTH + 3) {
-      ga.fillStyle = 'rgba(248, 252, 0, .95)';
-      ga.fillRect(xa, 0, 1, STRIP);
+      if (imgCarrier) {
+        ga.drawImage(imgCarrier, xa, 0);
+      } else {
+        ga.fillStyle = '#ffff00';
+        ga.fillRect(xa, 0, 1, STRIP);
+      }
     }
   }
 
@@ -286,12 +295,14 @@
   function setView(zoom, start) {
     if (!running) return;
     if (zoom === view.zoom && start === view.start) return;
+    const zoomChanged = zoom !== view.zoom;
     view = { zoom, start };
-    if (reloadTimer) clearTimeout(reloadTimer);
-    reloadTimer = setTimeout(() => {
-      reloadTimer = null;
-      if (running) connect(view.zoom, view.start);
-    }, 90);
+    if (zoomChanged) clear();
+    if (sendTimer) clearTimeout(sendTimer);
+    sendTimer = setTimeout(() => {
+      sendTimer = null;
+      sendView();
+    }, 60);
   }
 
   function zoomFull() {
@@ -319,7 +330,7 @@
 
   /* ---------- stream ---------- */
 
-  function connect(zoom, start) {
+  function connect() {
     if (!running) return;
     if (ws) {
       try { ws.close(); } catch (e) { /* ignore */ }
@@ -327,13 +338,27 @@
     }
 
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    const sock = new WebSocket(proto + location.host + '/wf?zoom=' + zoom + '&start=' + start);
+    const sock = new WebSocket(proto + location.host + '/wf?zoom=' + view.zoom + '&start=' + view.start);
     sock.binaryType = 'arraybuffer';
     ws = sock;
 
     sock.onmessage = (e) => {
       if (typeof e.data === 'string') {
-        if (e.data === 'ready') ready = true;
+        if (e.data === 'ready') {
+          ready = true;
+          sendView();
+          return;
+        }
+        try {
+          const msg = JSON.parse(e.data);
+          if (msg && Number.isFinite(msg.zoom) && Number.isFinite(msg.start)) {
+            /* the receiver quantises start; follow what it really shows */
+            const zoomChanged = msg.zoom !== view.zoom;
+            view = { zoom: msg.zoom, start: msg.start };
+            if (zoomChanged) clear();
+            syncReadout();
+          }
+        } catch (err) { /* not ours */ }
         return;
       }
       const row = new Uint8Array(e.data);
@@ -343,10 +368,15 @@
     sock.onclose = () => {
       ready = false;
       if (!running) return;
-      setTimeout(() => {
-        if (running) connect(view.zoom, view.start);
-      }, 1500);
+      setTimeout(() => { if (running) connect(); }, 1500);
     };
+  }
+
+  function sendView() {
+    if (!ws || ws.readyState !== 1) return;
+    try {
+      ws.send(JSON.stringify({ zoom: view.zoom, start: view.start }));
+    } catch (e) { /* socket closing */ }
   }
 
   function sync() {
@@ -359,7 +389,8 @@
       mode = b.mode;
       if (b.zoom !== view.zoom || b.start !== view.start) {
         view = { zoom: b.zoom, start: b.start };
-        connect(view.zoom, view.start);
+        clear();
+        sendView();
       }
     }
 
@@ -392,6 +423,7 @@
     const st = state();
     if (!st || !axis) return 'tune';
     const x = axisX(clientX);
+    const xa = xOfFreq(st.raw, st);
     const xl = xOfFreq(st.raw + st.lo, st);
     const xh = xOfFreq(st.raw + st.hi, st);
     const left = Math.min(xl, xh);
@@ -399,7 +431,9 @@
     if (right - left >= 12) {
       if (Math.abs(x - left) <= 7) return 'lo';
       if (Math.abs(x - right) <= 7) return 'hi';
+      if (x > left && x < right) return 'bar';
     }
+    if (Math.abs(x - xa) <= 8) return 'bar';
     return 'tune';
   }
 
@@ -448,6 +482,8 @@
     if (!moved) {
       const freq = freqAtX(e.clientX, canvas);
       if (freq != null) { tune(freq); syncReadout(); }
+    } else {
+      clear();
     }
   }
 
@@ -481,6 +517,7 @@
       hit: axisHit(e.clientX),
       startX: e.clientX,
       span: st.span,
+      raw0: st.raw,
       lo0: st.lo,
       hi0: st.hi,
       width: r.width || 1,
@@ -495,6 +532,7 @@
     const pp = axisDrag.span / axisDrag.width;
     const dx = e.clientX - axisDrag.startX;
     if (axisDrag.hit === 'tune') tune(freqAtX(e.clientX, axis));
+    else if (axisDrag.hit === 'bar') tune(axisDrag.raw0 + dx * pp);
     else if (axisDrag.hit === 'lo') setFilter(axisDrag.lo0 + dx * pp, axisDrag.hi0);
     else setFilter(axisDrag.lo0, axisDrag.hi0 + dx * pp);
     syncReadout();
@@ -503,7 +541,8 @@
   function onAxisHover(e) {
     if (!axisDrag) return;
     const hit = axisHit(e.clientX);
-    axis.style.cursor = hit === 'lo' || hit === 'hi' ? 'ew-resize' : 'crosshair';
+    axis.style.cursor = hit === 'lo' || hit === 'hi' ? 'ew-resize'
+      : hit === 'bar' ? 'move' : 'crosshair';
   }
 
   function onAxisWheel(e) {
@@ -532,6 +571,7 @@
     const st = state();
     if (!st) return;
     setView(st.zoom, startFor(st.base, st.zoom, st.center + dir * st.span * 0.5));
+    clear();
     syncReadout();
   }
 
@@ -550,6 +590,16 @@
     g = canvas.getContext('2d');
     ga = axis.getContext('2d');
     lut = buildLut();
+
+    /* the receiver's own marker pictures */
+    const loadImg = (src, set) => {
+      const img = new Image();
+      img.onload = () => { set(img); syncReadout(); };
+      img.src = src;
+    };
+    loadImg('/sdr/carrier.png', (i) => { imgCarrier = i; });
+    loadImg('/sdr/edgelower.png', (i) => { imgLower = i; });
+    loadImg('/sdr/edgeupper.png', (i) => { imgUpper = i; });
 
     g.fillStyle = '#0b0805';
     g.fillRect(0, 0, WIDTH, H);
@@ -615,16 +665,16 @@
     view = b ? { zoom: b.zoom, start: b.start } : { zoom: 0, start: 0 };
     if (b) mode = b.mode;
     lastBand = b ? b.band : null;
-    connect(view.zoom, view.start);
+    connect();
     sync();
   }
 
   function stop() {
     running = false;
     ready = false;
-    if (reloadTimer) {
-      clearTimeout(reloadTimer);
-      reloadTimer = null;
+    if (sendTimer) {
+      clearTimeout(sendTimer);
+      sendTimer = null;
     }
     if (ws) {
       try { ws.close(); } catch (e) { /* ignore */ }

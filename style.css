@@ -264,7 +264,7 @@ body {
 #wfAxis {
   display: block;
   width: 100%;
-  height: 30px;
+  height: 40px;
   image-rendering: pixelated;
   cursor: crosshair;
   touch-action: none;

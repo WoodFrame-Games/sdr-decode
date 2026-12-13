@@ -337,6 +337,29 @@ function wsFrame(payload, opcode) {
   return Buffer.concat([header, payload]);
 }
 
+/* client → server frames must be masked */
+function wsFrameMasked(payload, opcode) {
+  const len = payload.length;
+  const mask = crypto.randomBytes(4);
+  let header;
+  if (len < 126) {
+    header = Buffer.from([0x80 | opcode, 0x80 | len]);
+  } else if (len < 65536) {
+    header = Buffer.alloc(4);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 126;
+    header.writeUInt16BE(len, 2);
+  } else {
+    header = Buffer.alloc(10);
+    header[0] = 0x80 | opcode;
+    header[1] = 0x80 | 127;
+    header.writeBigUInt64BE(BigInt(len), 2);
+  }
+  const masked = Buffer.alloc(len);
+  for (let i = 0; i < len; i++) masked[i] = payload[i] ^ mask[i & 3];
+  return Buffer.concat([header, mask, masked]);
+}
+
 function wsParse(buf) {
   const frames = [];
   let off = 0;
@@ -356,6 +379,43 @@ function wsParse(buf) {
     if (off + hdr + len > buf.length) break;
     frames.push({ opcode: b0 & 0x0f, payload: buf.subarray(off + hdr, off + hdr + len) });
     off += hdr + len;
+  }
+  return [frames, buf.subarray(off)];
+}
+
+/* same, but for frames coming from the browser (masked) */
+function wsParseClient(buf) {
+  const frames = [];
+  let off = 0;
+  while (off + 2 <= buf.length) {
+    const b0 = buf[off];
+    const b1 = buf[off + 1];
+    const masked = (b1 & 0x80) !== 0;
+    let len = b1 & 0x7f;
+    let hdr = 2;
+    if (len === 126) {
+      if (off + 4 > buf.length) break;
+      len = buf.readUInt16BE(off + 2);
+      hdr = 4;
+    } else if (len === 127) {
+      if (off + 10 > buf.length) break;
+      len = Number(buf.readBigUInt64BE(off + 2));
+      hdr = 10;
+    }
+    const total = hdr + (masked ? 4 : 0) + len;
+    if (off + total > buf.length) break;
+
+    let payload;
+    if (masked) {
+      payload = Buffer.alloc(len);
+      const m = off + hdr;
+      const d = m + 4;
+      for (let i = 0; i < len; i++) payload[i] = buf[d + i] ^ buf[m + (i & 3)];
+    } else {
+      payload = buf.subarray(off + hdr, off + hdr + len);
+    }
+    frames.push({ opcode: b0 & 0x0f, payload });
+    off += total;
   }
   return [frames, buf.subarray(off)];
 }
@@ -381,18 +441,21 @@ function handleWfUpgrade(req, socket) {
   );
 
   const qs = new URLSearchParams(req.url.split('?')[1] || '');
-  const zoom = Math.max(0, Math.min(10, Number(qs.get('zoom')) || 0));
-  const start = Math.max(0, Number(qs.get('start')) || 0);
   const width = 1024;
+  let view = {
+    zoom: Math.max(0, Math.min(10, Math.floor(Number(qs.get('zoom')) || 0))),
+    start: Math.max(0, Math.floor(Number(qs.get('start')) || 0)),
+  };
 
   const upstreamPath = '/~~waterstream0?format=10&width=' + width +
-    '&zoom=' + zoom + '&start=' + start;
+    '&zoom=' + view.zoom + '&start=' + view.start;
 
   let upBuf = Buffer.alloc(0);
   let clientBuf = Buffer.alloc(0);
   let prev = new Uint8Array(width);
   let adaptive = new Uint8Array(width);
   let closed = false;
+  let upstreamReady = false;
 
   const upstream = net.connect(TARGET_PORT, TARGET_HOST, () => {
     upstream.write(
@@ -404,6 +467,16 @@ function handleWfUpgrade(req, socket) {
       'Origin: ' + TARGET_ORIGIN + '\r\n\r\n'
     );
   });
+
+  /* the receiver applies zoom/start only to commands sent on the stream */
+  function sendView() {
+    if (!upstreamReady || closed) return;
+    try {
+      upstream.write(wsFrameMasked(Buffer.from(
+        'GET /~~waterparam?zoom=' + view.zoom + '&start=' + view.start
+      ), 1));
+    } catch (e) { /* socket gone */ }
+  }
 
   let handshakeDone = false;
 
@@ -422,7 +495,9 @@ function handleWfUpgrade(req, socket) {
         upstream.destroy();
         return;
       }
+      upstreamReady = true;
       socket.write(wsFrame(Buffer.from('ready'), 1));
+      sendView();
     }
 
     const [frames, rest] = wsParse(upBuf);
@@ -433,7 +508,13 @@ function handleWfUpgrade(req, socket) {
       const d = f.payload;
 
       if (d[0] === 0xff && d[1] !== 0xff) {
-        /* control frame: band change, height, start position */
+        /* control: type 1 carries the effective zoom and start */
+        if (d[1] === 1 && d.length >= 8) {
+          const msg = JSON.stringify({ zoom: d[2], start: d.readUInt32LE(3) });
+          if (!closed) {
+            try { socket.write(wsFrame(Buffer.from(msg), 1)); } catch (e) { closed = true; }
+          }
+        }
         continue;
       }
 
@@ -453,7 +534,25 @@ function handleWfUpgrade(req, socket) {
 
   socket.on('data', (chunk) => {
     clientBuf = Buffer.concat([clientBuf, chunk]);
-    if (clientBuf.length > 65536) clientBuf = clientBuf.subarray(clientBuf.length - 65536);
+    if (clientBuf.length > 4096) clientBuf = clientBuf.subarray(clientBuf.length - 4096);
+
+    const [frames, rest] = wsParseClient(clientBuf);
+    clientBuf = rest;
+
+    for (const f of frames) {
+      if (f.opcode !== 1) continue;
+      let msg;
+      try { msg = JSON.parse(f.payload.toString()); } catch (e) { continue; }
+      if (!msg || typeof msg !== 'object') continue;
+      const z = Number(msg.zoom);
+      const s = Number(msg.start);
+      if (!Number.isFinite(z) || !Number.isFinite(s)) continue;
+      view = {
+        zoom: Math.max(0, Math.min(10, Math.floor(z))),
+        start: Math.max(0, Math.floor(s)),
+      };
+      sendView();
+    }
   });
   socket.on('close', () => { closed = true; upstream.destroy(); });
 }
