@@ -731,13 +731,30 @@ speechBtn.addEventListener('click', transcribe);
 function unlockSdrAudio() {
   try {
     const w = sdrFrame.contentWindow;
-    if (!w) return;
-    if (w.document && w.document.ct && w.document.ct.state === 'suspended') w.document.ct.resume();
+    if (!w || !w.document) return;
+    const doc = w.document;
+
+    if (doc.ct && doc.ct.state === 'suspended') doc.ct.resume();
     if (w.soundapplet) {
       w.soundapplet.mute(0);
       w.soundapplet.audioresume();
     }
-  } catch (e) { /* no sdr yet */ }
+
+    /* also press their own controls, in case audio was never started */
+    const startBtn = [...doc.querySelectorAll('input[type=button], button')]
+      .find((b) => /start audio/i.test(b.value || b.textContent || ''));
+    if (startBtn) startBtn.click();
+
+    const mute = doc.getElementById('mutecheckbox');
+    if (mute && mute.checked) mute.click();
+
+    const vol = doc.getElementById('volumecontrol2');
+    if (vol && Number(vol.value) <= -20) {
+      vol.value = '0';
+      vol.dispatchEvent(new Event('input'));
+      vol.dispatchEvent(new Event('change'));
+    }
+  } catch (e) { /* cross-origin or no sdr */ }
 }
 
 document.addEventListener('pointerdown', unlockSdrAudio, true);
