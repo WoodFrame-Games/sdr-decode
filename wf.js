@@ -75,6 +75,8 @@
   const bgRows = [];
   const fgRows = [];
   const MAX_ROWS = 600;
+  const STRIP_N = 16;         /* detailed sub-bands tiled across the whole range */
+  let strips = [];            /* { lo, span, rows, sock, start } */
 
   let drag = null;
   let axisDrag = null;
@@ -303,10 +305,23 @@
     return e && f >= e.lo && f <= e.lo + e.span;
   }
 
-  /* value for frequency f at time t: foreground detail, background elsewhere */
+  /* fine-grained row that covers f at time t, if it was captured */
+  function stripPick(t, f, refs) {
+    if (!strips.length) return null;
+    const b = bandInfo();
+    if (!b) return null;
+    const idx = Math.floor((f - (b.centerfreq - b.samplerate / 2)) / (b.samplerate / STRIP_N));
+    if (idx < 0 || idx >= strips.length) return null;
+    const row = refs ? refs[idx] : rowAt(strips[idx].rows, t);
+    return row && covers(row, f) ? row : null;
+  }
+
+  /* value for frequency f at time t: foreground detail, then mosaic, then overview */
   function valueAt(t, f, freshFg) {
     const fg = rowAt(fgRows, t);
     if (fg && covers(fg, f) && (!freshFg || t - fg.t <= FG_FRESH)) return sampleRow(fg, f);
+    const fine = stripPick(t, f);
+    if (fine) return sampleRow(fine, f);
     const bg = rowAt(bgRows, t);
     if (bg && covers(bg, f)) return sampleRow(bg, f);
     return 0;
@@ -323,6 +338,10 @@
     if (st && st.span) {
       const lo = st.center - st.span / 2;
       const now = Date.now();
+      const b = bandInfo();
+      const bandLo = b ? b.centerfreq - b.samplerate / 2 : 0;
+      const stripSpan = b ? b.samplerate / STRIP_N : 1;
+      const refs = new Array(STRIP_N);
 
       let bi = 0;
       let fi = 0;
@@ -341,13 +360,21 @@
         const fgSpan = fg ? fg.span : 1;
         const dst = y * RW;
 
+        for (let s = 0; s < strips.length; s++) refs[s] = rowAt(strips[s].rows, t);
+
         for (let x = 0; x < RW; x++) {
           const f = lo + ((x + 0.5) / RW) * st.span;
           let v = 0;
           if (fg && f >= fgLo && f <= fgLo + fgSpan) {
             v = sampleCubic(fg, ((f - fgLo) / fgSpan) * DATA - 0.5);
-          } else if (bg && f >= bgLo && f <= bgLo + bgSpan) {
-            v = sampleCubic(bg, ((f - bgLo) / bgSpan) * DATA - 0.5);
+          } else {
+            const idx = Math.floor((f - bandLo) / stripSpan);
+            const fine = idx >= 0 && idx < strips.length ? refs[idx] : null;
+            if (fine && covers(fine, f)) {
+              v = sampleCubic(fine, ((f - fine.lo) / fine.span) * DATA - 0.5);
+            } else if (bg && f >= bgLo && f <= bgLo + bgSpan) {
+              v = sampleCubic(bg, ((f - bgLo) / bgSpan) * DATA - 0.5);
+            }
           }
           px[dst + x] = lut[v < 0 ? 0 : v > 255 ? 255 : Math.round(v)];
         }
@@ -705,10 +732,13 @@
     if (!running) { syncRunning = false; return; }
     if (sourceType !== 'kiwi') {
       const b = bandInfo();
+      if (b && !strips.length) buildStrips(b);
+
       /* station switched band: adopt its own zoom/start once */
       if (b && b.band !== lastBand) {
         lastBand = b.band;
         mode = b.mode;
+        buildStrips(b);
         if (b.zoom !== view.zoom || b.start !== view.start) {
           view = { zoom: b.zoom, start: b.start };
           fgView = { zoom: b.zoom, start: b.start };
@@ -802,10 +832,68 @@
     return sock;
   }
 
+  function openStrip(s) {
+    const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
+    const sock = new WebSocket(proto + location.host + '/wf?zoom=' + s.zoom + '&start=' + s.start);
+    sock.binaryType = 'arraybuffer';
+
+    sock.onmessage = (e) => {
+      if (typeof e.data === 'string') {
+        if (e.data === 'ready') {
+          try { sock.send(JSON.stringify({ zoom: s.zoom, start: s.start })); } catch (err) { /* ignore */ }
+        }
+        return;
+      }
+      const row = new Uint8Array(e.data);
+      if (row.length !== DATA) return;
+      s.rows.push({ t: Date.now(), b: row, lo: s.lo, span: s.span });
+      if (s.rows.length > 300) s.rows.shift();
+    };
+
+    sock.onclose = () => {
+      s.sock = null;
+      if (!running || sourceType !== 'websdr' || !strips.includes(s)) return;
+      setTimeout(() => {
+        if (running && sourceType === 'websdr' && strips.includes(s)) s.sock = openStrip(s);
+      }, 2000);
+    };
+
+    s.sock = sock;
+    return sock;
+  }
+
+  function buildStrips(b) {
+    for (const s of strips) {
+      if (s.sock) { try { s.sock.close(); } catch (e) { /* ignore */ } }
+    }
+    strips = [];
+    if (!b) return;
+
+    const zoom = 4;                                   /* 16 windows of 1/16 band */
+    const step = DATA << (b.maxzoom - zoom);
+    for (let k = 0; k < STRIP_N; k++) {
+      const w = windowFor(b, zoom, k * step);
+      const s = {
+        lo: w.center - w.span / 2,
+        span: w.span,
+        rows: [],
+        start: k * step,
+        zoom,
+        sock: null,
+      };
+      strips.push(s);
+    }
+    for (const s of strips) openStrip(s);
+  }
+
   function closeStreams() {
     for (const s of [bgSock, fgSock, kiwiSock]) {
       if (s) { try { s.close(); } catch (e) { /* ignore */ } }
     }
+    for (const s of strips) {
+      if (s.sock) { try { s.sock.close(); } catch (e) { /* ignore */ } }
+    }
+    strips = [];
     bgSock = null;
     fgSock = null;
     kiwiSock = null;
@@ -848,6 +936,7 @@
       want = { zoom: view.zoom, start: view.start };
       bgSock = openStream('bg');
       fgSock = openStream('fg');
+      buildStrips(b);
     }
     tick();
     startSync();
@@ -1203,7 +1292,7 @@
     get view() { return { zoom: want.zoom, start: want.start, cf: want.cf, rows, source: sourceType, ws: !!(bgSock && fgSock) || !!kiwiSock }; },
     get layers() { return { bg: bgRows.length, fg: fgRows.length }; },
     get renderMs() { return +lastRenderMs.toFixed(1); },
-    get debug() { return Object.assign({}, kiwiDebug, { source: sourceType }); },
+    get debug() { return Object.assign({}, kiwiDebug, { source: sourceType, strips: strips.length, stripRows: strips.reduce((n, s) => n + s.rows.length, 0) }); },
     get axisDebug() { return axisDrag ? { span: axisDrag.span, width: axisDrag.width, hit: axisDrag.hit, raw0: axisDrag.raw0 } : null; },
   };
 
