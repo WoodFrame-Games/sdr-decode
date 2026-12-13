@@ -23,6 +23,13 @@
     </header>
 
     <div class="dec-body" id="decBody">
+      <section class="wf-panel">
+        <div class="wf-bar">
+          <span class="wf-info" id="wfInfo">водопад: ждём поток</span>
+          <button class="btn small" id="wfClear">CLEAR WF</button>
+        </div>
+        <canvas id="wfCanvas" width="1024" height="160"></canvas>
+      </section>
       <div class="dec-row">
         <select id="decoderSel" aria-label="Декодер">
           <option value="cw">CW · морзе</option>
@@ -87,6 +94,7 @@
 <script src="util.js"></script>
 <script src="cw.js"></script>
 <script src="rtty.js"></script>
+<script src="wf.js"></script>
 <script src="app.js"></script>
 </body>
 </html>

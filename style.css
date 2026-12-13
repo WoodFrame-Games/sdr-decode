@@ -199,6 +199,53 @@ body {
 }
 .speech-out[hidden] { display: none; }
 
+/* ---------- own waterfall ---------- */
+
+.wf-panel {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border-radius: 6px;
+  border: 1px solid #3a2c1c;
+  background: #0b0805;
+  box-shadow: inset 0 3px 10px rgba(0, 0, 0, .8);
+}
+
+.wf-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.wf-info {
+  font-family: 'Courier New', monospace;
+  font-size: 10px;
+  letter-spacing: .05em;
+  color: #cbb58c;
+  opacity: .85;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+#wfCanvas {
+  display: block;
+  width: 100%;
+  height: 160px;
+  border-radius: 4px;
+  background: #0b0805;
+  cursor: crosshair;
+  image-rendering: pixelated;
+}
+
+.btn.small {
+  padding: 4px 8px;
+  font-size: 9px;
+  letter-spacing: .08em;
+}
+
 .obs-label {
   font-family: 'Courier New', monospace;
   font-size: 10px;

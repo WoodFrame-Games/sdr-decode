@@ -28,7 +28,7 @@ const RELAY_MODE = location.protocol === 'http:' || location.protocol === 'https
 const PAGE_ORIGIN = location.protocol === 'file:' ? 'null' : location.origin;
 
 sdrFrame.src = (RELAY_MODE ? '/sdr/' : 'http://websdr.ewi.utwente.nl:8901/') +
-  '?messageorigin=' + encodeURIComponent(PAGE_ORIGIN);
+  '?messageorigin=' + PAGE_ORIGIN;
 
 /* ---------- decoder registry ---------- */
 
@@ -959,6 +959,7 @@ sdrSoundBtn.addEventListener('click', () => {
 });
 
 let tappedStartButton = false;
+let wfStarted = false;
 
 /* browsers keep the receiver's AudioContext suspended until a gesture; the
    first click or key resumes it. The user's own mute choice is preserved. */
@@ -1040,6 +1041,11 @@ function updateSdrStatus() {
     if (tap && tap.silent.gain.value !== want) sendSdrAudio();
     sdrStatusEl.textContent = 'audio ' + ctx + ' · ws ' + wsId + ' · ' + muted +
       (tap ? ' · tap ' + tap.silent.gain.value : '');
+
+    if (tap && !wfStarted && window.WF) {
+      wfStarted = true;
+      WF.start();
+    }
   } catch (e) {
     sdrStatusEl.textContent = 'audio: нет доступа';
   }
