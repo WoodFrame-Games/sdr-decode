@@ -8,8 +8,8 @@
 (function (root) {
 
   const WIDTH = 1024;
-  const H = 160;
-  const AXIS = 40;
+  const H = 200;
+  const AXIS = 44;
   const STRIP = 18;          /* marker strip height, like the receiver's scale */
 
   const BANDS = [
@@ -46,8 +46,11 @@
      zoom or pan can be re-drawn over the existing history at once */
   const history = [];
 
-  /* our view of the band, in the receiver's own units */
+  /* our view of the band, in the receiver's own units:
+     view = confirmed by the receiver (used to map rows to frequencies)
+     want = requested (labels, gestures) */
   let view = { zoom: 0, start: 0 };
+  let want = { zoom: 0, start: 0 };
   let lastBand = null;
   let sendTimer = null;
 
@@ -114,14 +117,19 @@
   }
 
   function state() {
+    return viewState(want);
+  }
+
+  /* geometry of a requested view: labels, gestures and redraw target */
+  function viewState(v) {
     const b = bandInfo();
     if (!b) return null;
-    const zoom = Math.max(0, Math.min(b.maxzoom, view.zoom));
-    const win = windowFor(b, zoom, view.start);
+    const zoom = Math.max(0, Math.min(b.maxzoom, v.zoom));
+    const win = windowFor(b, zoom, v.start);
     return {
       band: b.band,
       zoom,
-      start: view.start,
+      start: v.start,
       maxzoom: b.maxzoom,
       samplerate: b.samplerate,
       center: win.center,
@@ -156,7 +164,7 @@
 
   function paintRow(row) {
     if (!g) return;
-    const st = state();
+    const st = viewState(view);
     if (st) {
       history.push({ b: Uint8Array.from(row), lo: st.center - st.span / 2, span: st.span });
       if (history.length > H) history.shift();
@@ -347,8 +355,8 @@
 
   function setView(zoom, start) {
     if (!running) return;
-    if (zoom === view.zoom && start === view.start) return;
-    view = { zoom, start };
+    if (zoom === want.zoom && start === want.start) return;
+    want = { zoom, start };
     if (sendTimer) clearTimeout(sendTimer);
     sendTimer = setTimeout(() => {
       sendTimer = null;
@@ -406,6 +414,7 @@
           if (msg && Number.isFinite(msg.zoom) && Number.isFinite(msg.start)) {
             /* the receiver quantises start; follow what it really shows */
             view = { zoom: msg.zoom, start: msg.start };
+            if (msg.zoom === want.zoom) want = { zoom: msg.zoom, start: msg.start };
             scheduleRedraw();
             syncReadout();
           }
@@ -426,7 +435,7 @@
   function sendView() {
     if (!ws || ws.readyState !== 1) return;
     try {
-      ws.send(JSON.stringify({ zoom: view.zoom, start: view.start }));
+      ws.send(JSON.stringify({ zoom: want.zoom, start: want.start }));
     } catch (e) { /* socket closing */ }
   }
 
@@ -440,6 +449,7 @@
       mode = b.mode;
       if (b.zoom !== view.zoom || b.start !== view.start) {
         view = { zoom: b.zoom, start: b.start };
+        want = { zoom: b.zoom, start: b.start };
         sendView();
         scheduleRedraw();
       }
@@ -711,6 +721,7 @@
 
     const b = bandInfo();
     view = b ? { zoom: b.zoom, start: b.start } : { zoom: 0, start: 0 };
+    want = { zoom: view.zoom, start: view.start };
     if (b) mode = b.mode;
     lastBand = b ? b.band : null;
     connect();
@@ -739,6 +750,6 @@
   }
 
   root.WF = { start, stop, clear, zoomFull, get ready() { return ready; }, setMode, showBand,
-    get view() { return { zoom: view.zoom, start: view.start, rows, ws: !!ws }; } };
+    get view() { return { zoom: want.zoom, start: want.start, rows, ws: !!ws }; } };
 
 })(typeof window !== 'undefined' ? window : globalThis);
