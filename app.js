@@ -672,30 +672,6 @@ obsSaveBtn.addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
-/* ---------- PCM tap from the relayed receiver ---------- */
-
-const decodeBtn = document.getElementById('decodeBtn');
-let tapDecode = true;
-
-decodeBtn.addEventListener('click', () => {
-  tapDecode = !tapDecode;
-  decodeBtn.classList.toggle('off', !tapDecode);
-  if (!tapDecode) liveDecoder = null;
-});
-
-window.addEventListener('message', (e) => {
-  const d = e.data;
-  if (!d || d.type !== 'sdr-pcm' || !Array.isArray(d.samples)) return;
-  if (!tapDecode) return;
-  if (!liveDecoder) {
-    liveDecoder = makeLive(d.rate, (s, fs) => current().run(s, fs), (text) => {
-      out.textContent = text;
-      lastDecode = { text, meta: 'TAP · ' + current().name, decoder: current().name };
-    });
-  }
-  liveDecoder.feed(Float32Array.from(d.samples));
-});
-
 /* ---------- speech to text (relay /asr -> whisper.cpp) ---------- */
 
 const speechBtn = document.getElementById('speechBtn');
