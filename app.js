@@ -680,6 +680,7 @@ let tapDecode = true;
 decodeBtn.addEventListener('click', () => {
   tapDecode = !tapDecode;
   decodeBtn.classList.toggle('off', !tapDecode);
+  if (!tapDecode) liveDecoder = null;
 });
 
 window.addEventListener('message', (e) => {
