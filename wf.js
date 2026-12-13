@@ -295,9 +295,7 @@
   function setView(zoom, start) {
     if (!running) return;
     if (zoom === view.zoom && start === view.start) return;
-    const zoomChanged = zoom !== view.zoom;
     view = { zoom, start };
-    if (zoomChanged) clear();
     if (sendTimer) clearTimeout(sendTimer);
     sendTimer = setTimeout(() => {
       sendTimer = null;
@@ -353,9 +351,7 @@
           const msg = JSON.parse(e.data);
           if (msg && Number.isFinite(msg.zoom) && Number.isFinite(msg.start)) {
             /* the receiver quantises start; follow what it really shows */
-            const zoomChanged = msg.zoom !== view.zoom;
             view = { zoom: msg.zoom, start: msg.start };
-            if (zoomChanged) clear();
             syncReadout();
           }
         } catch (err) { /* not ours */ }
@@ -389,7 +385,6 @@
       mode = b.mode;
       if (b.zoom !== view.zoom || b.start !== view.start) {
         view = { zoom: b.zoom, start: b.start };
-        clear();
         sendView();
       }
     }
@@ -482,8 +477,6 @@
     if (!moved) {
       const freq = freqAtX(e.clientX, canvas);
       if (freq != null) { tune(freq); syncReadout(); }
-    } else {
-      clear();
     }
   }
 
@@ -571,7 +564,6 @@
     const st = state();
     if (!st) return;
     setView(st.zoom, startFor(st.base, st.zoom, st.center + dir * st.span * 0.5));
-    clear();
     syncReadout();
   }
 
