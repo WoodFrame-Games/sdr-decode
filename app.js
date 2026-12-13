@@ -759,3 +759,23 @@ function unlockSdrAudio() {
 
 document.addEventListener('pointerdown', unlockSdrAudio, true);
 document.addEventListener('keydown', unlockSdrAudio, true);
+
+/* ---------- receiver status ---------- */
+
+const sdrStatusEl = document.getElementById('sdrStatus');
+
+function updateSdrStatus() {
+  try {
+    const w = sdrFrame.contentWindow;
+    const doc = w && w.document;
+    const ctx = doc && doc.ct ? doc.ct.state : '?';
+    const wsId = w && w.soundapplet ? w.soundapplet.getid() : '?';
+    const muteEl = doc && doc.getElementById('mutecheckbox');
+    const muted = muteEl ? (muteEl.checked ? 'mute' : 'sound') : '?';
+    sdrStatusEl.textContent = 'audio ' + ctx + ' · ws ' + wsId + ' · ' + muted;
+  } catch (e) {
+    sdrStatusEl.textContent = 'audio: нет доступа';
+  }
+}
+
+setInterval(updateSdrStatus, 1000);

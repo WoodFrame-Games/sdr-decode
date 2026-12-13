@@ -244,6 +244,17 @@ body {
   color: var(--dim);
 }
 
+.sdr-status {
+  font-family: 'Courier New', monospace;
+  font-size: 9px;
+  letter-spacing: .06em;
+  color: #9d8c72;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 46%;
+}
+
 .pip-btn {
   appearance: none;
   border: 0;
