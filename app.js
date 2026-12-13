@@ -378,7 +378,8 @@ clearBtn.addEventListener('click', () => {
   decMeta.textContent = 'WAV или LIVE';
 });
 
-decToggle.addEventListener('click', () => {
+decToggle.addEventListener('click', (e) => {
+  if (e.target.closest('.src-switch')) return;
   const closed = decBody.hidden;
   decBody.hidden = !closed;
   decArrow.textContent = closed ? '▾' : '▸';

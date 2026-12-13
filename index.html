@@ -18,6 +18,10 @@
   <section class="decoder" id="decoder">
     <header class="dec-head" id="decToggle">
       <span class="dec-title">DECODER</span>
+      <span class="src-switch" id="srcSwitch">
+        <button class="src-btn active" id="srcWebsdr" title="WebSDR Twente">WEBSDR</button>
+        <button class="src-btn" id="srcKiwi" title="KiwiSDR, IQ 12 кГц">KIWI</button>
+      </span>
       <span class="dec-meta" id="decMeta">WAV или LIVE</span>
       <span class="dec-arrow" id="decArrow">▾</span>
     </header>
@@ -115,10 +119,6 @@
     <div class="pip-bar" id="pipBar">
       <span class="pip-title">WEBSDR · TWENTE</span>
       <span class="sdr-status" id="sdrStatus"></span>
-      <span class="src-switch">
-        <button class="src-btn active" id="srcWebsdr" title="WebSDR Twente">WEBSDR</button>
-        <button class="src-btn" id="srcKiwi" title="KiwiSDR, IQ 12 кГц">KIWI</button>
-      </span>
       <button class="pip-btn" id="siteBtn" title="Показать/скрыть сайт приёмника">SITE</button>
       <button class="pip-btn" id="wfJumpBtn" title="Показать водопад">WF</button>
       <button class="pip-btn" id="sdrSoundBtn" title="Звук приёмника вкл/выкл">♪</button>

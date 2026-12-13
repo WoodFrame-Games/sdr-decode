@@ -104,6 +104,11 @@ body {
 
 .dec-arrow { font-size: 12px; color: var(--dim); }
 
+.dec-head .src-switch { flex: none; }
+.dec-head .src-btn { font-size: 10px; padding: 4px 9px; }
+
+.iq-panel[hidden] { display: none; }
+
 .dec-body {
   display: flex;
   flex-direction: column;
