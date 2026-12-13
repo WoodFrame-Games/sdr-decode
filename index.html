@@ -25,10 +25,22 @@
     <div class="dec-body" id="decBody">
       <section class="wf-panel">
         <div class="wf-bar">
+          <span class="wf-freq" id="wfFreq">—</span>
           <span class="wf-info" id="wfInfo">водопад: ждём поток</span>
-          <button class="btn small" id="wfClear">CLEAR WF</button>
+          <button class="btn small" id="wfFull" title="Весь диапазон">FIT</button>
+          <button class="btn small" id="wfClear">CLEAR</button>
         </div>
-        <canvas id="wfCanvas" width="1024" height="160"></canvas>
+        <div class="wf-stage">
+          <canvas id="wfCanvas" width="1024" height="160"></canvas>
+          <canvas id="wfNeedle" width="1024" height="160"></canvas>
+        </div>
+        <canvas id="wfAxis" width="1024" height="24"></canvas>
+        <div class="dec-row wf-row">
+          <span class="set-label">BAND</span>
+          <span class="wf-bands" id="wfBands"></span>
+          <span class="set-label">MODE</span>
+          <span class="wf-modes" id="wfModes"></span>
+        </div>
       </section>
       <div class="dec-row">
         <select id="decoderSel" aria-label="Декодер">
@@ -78,11 +90,12 @@
     <div class="pip-bar" id="pipBar">
       <span class="pip-title">WEBSDR · TWENTE</span>
       <span class="sdr-status" id="sdrStatus"></span>
+      <button class="pip-btn" id="siteBtn" title="Показать/скрыть сайт приёмника">SITE</button>
       <button class="pip-btn" id="wfJumpBtn" title="Показать водопад">WF</button>
       <button class="pip-btn" id="sdrSoundBtn" title="Звук приёмника вкл/выкл">♪</button>
       <button class="pip-btn" id="pipToggle" title="Свернуть/развернуть">−</button>
     </div>
-    <div class="pip-body" id="pipBody">
+    <div class="pip-body" id="pipBody" hidden>
       <iframe id="sdr" src="http://websdr.ewi.utwente.nl:8901/"
               sandbox="allow-scripts allow-same-origin allow-forms allow-popups"
               allow="autoplay; fullscreen" title="WebSDR"></iframe>

@@ -1,23 +1,125 @@
 'use strict';
 
-/* Own waterfall: reads the receiver's waterstream through relay /wf and draws
-   it on our canvas, so history survives page reloads of the receiver, zoom
-   changes and their internal canvas clears. */
+/* Own waterfall, scale, pan/zoom and receiver controls.
+   Rows come from relay /wf, which decodes the receiver's compressed stream.
+   The view (zoom + start) is kept here, not in the receiver's canvas, so it
+   works with the receiver iframe hidden and survives their canvas clears. */
 
 (function (root) {
 
   const WIDTH = 1024;
+  const H = 160;
+  const AXIS = 24;
+
+  const BANDS = [
+    { label: '49m', min: 5900, max: 6200 },
+    { label: '41m', min: 7200, max: 7450 },
+    { label: '31m', min: 9400, max: 9900 },
+    { label: '25m', min: 11600, max: 12100 },
+    { label: '22m', min: 13570, max: 13870 },
+    { label: '19m', min: 15100, max: 15800 },
+    { label: '16m', min: 17480, max: 17900 },
+    { label: '13m', min: 21450, max: 21850 },
+  ];
+
+  const MODES = ['AM', 'FM', 'USB', 'LSB', 'CW'];
 
   let canvas = null;
+  let axis = null;
+  let needle = null;
   let g = null;
+  let ga = null;
+  let gn = null;
   let info = null;
+  let freqEl = null;
+  let bandRow = null;
+  let modeRow = null;
+
   let ws = null;
   let running = false;
   let ready = false;
-  let lastZoom = null;
-  let lastStart = null;
   let rows = 0;
   let lut = null;
+  let drag = null;
+  let mode = 'USB';
+
+  /* our view of the band, in the receiver's own units */
+  let view = { zoom: 0, start: 0 };
+  let lastBand = null;
+  let reloadTimer = null;
+
+  function frame() {
+    return root.document.getElementById('sdr');
+  }
+
+  function receiver() {
+    try {
+      const f = frame();
+      return f && f.contentWindow;
+    } catch (e) {
+      return null;
+    }
+  }
+
+  function bandInfo() {
+    try {
+      const w = receiver();
+      const e = w && w.bi && w.bi[w.band];
+      if (!e) return null;
+      return {
+        band: w.band,
+        centerfreq: e.centerfreq,
+        samplerate: e.samplerate,
+        maxzoom: e.maxzoom,
+        zoom: e.zoom,
+        start: e.start,
+        mode: w.mode,
+        freq: typeof w.nominalfreq === 'function' ? w.nominalfreq() : w.freq,
+      };
+    } catch (e) {
+      return null;
+    }
+  }
+
+  /* frequency window described by a zoom/start pair */
+  function windowFor(b, zoom, start) {
+    const span = b.samplerate / Math.pow(2, zoom);
+    const unit = b.samplerate / Math.pow(2, b.maxzoom) / WIDTH;
+    const center = b.centerfreq - b.samplerate / 2 + start * unit + span / 2;
+    return { center, span };
+  }
+
+  /* start value that puts the given frequency at the window centre */
+  function startFor(b, zoom, freq) {
+    const span = b.samplerate / Math.pow(2, zoom);
+    const unit = b.samplerate / Math.pow(2, b.maxzoom) / WIDTH;
+    const align = Math.pow(2, b.maxzoom - zoom);
+    let start = (freq - b.centerfreq + b.samplerate / 2 - span / 2) / unit;
+    start = Math.round(start / align) * align;
+
+    const maxStart = (WIDTH << b.maxzoom) - (WIDTH << (b.maxzoom - zoom));
+    if (!isFinite(start)) return 0;
+    return Math.max(0, Math.min(maxStart, start));
+  }
+
+  function state() {
+    const b = bandInfo();
+    if (!b) return null;
+    const zoom = Math.max(0, Math.min(b.maxzoom, view.zoom));
+    const win = windowFor(b, zoom, view.start);
+    return {
+      band: b.band,
+      zoom,
+      start: view.start,
+      maxzoom: b.maxzoom,
+      samplerate: b.samplerate,
+      center: win.center,
+      span: win.span,
+      freq: b.freq,
+      mode: b.mode,
+      base: b,
+    };
+  }
 
   /* their palette: black → blue → purple → magenta → pale yellow → white */
   function buildLut() {
@@ -26,17 +128,10 @@
       let r;
       let gg;
       let b;
-      if (v < 64) {
-        r = 0; gg = 0; b = 2 * v;
-      } else if (v < 128) {
-        r = 3 * v - 192; gg = 0; b = 2 * v;
-      } else if (v < 192) {
-        r = v + 64;
-        gg = Math.round(256 * Math.sqrt((v - 128) / 64));
-        b = 511 - 2 * v;
-      } else {
-        r = 255; gg = 255; b = 2 * v - 256;
-      }
+      if (v < 64) { r = 0; gg = 0; b = 2 * v; }
+      else if (v < 128) { r = 3 * v - 192; gg = 0; b = 2 * v; }
+      else if (v < 192) { r = v + 64; gg = Math.round(256 * Math.sqrt((v - 128) / 64)); b = 511 - 2 * v; }
+      else { r = 255; gg = 255; b = 2 * v - 256; }
       const rr = Math.max(0, Math.min(255, Math.round(r)));
       const g2 = Math.max(0, Math.min(255, gg));
       const bb = Math.max(0, Math.min(255, Math.round(b)));
@@ -47,8 +142,7 @@
 
   function paintRow(row) {
     if (!g) return;
-    g.drawImage(canvas, 0, 0, WIDTH, canvas.height - 1, 0, 1, WIDTH, canvas.height - 1);
-
+    g.drawImage(canvas, 0, 0, WIDTH, H - 1, 0, 1, WIDTH, H - 1);
     const img = g.createImageData(WIDTH, 1);
     const px = new Uint32Array(img.data.buffer);
     for (let i = 0; i < WIDTH; i++) px[i] = lut[row[i] & 0xff];
@@ -56,15 +150,123 @@
     rows++;
   }
 
-  function stop() {
-    running = false;
-    ready = false;
-    if (ws) {
-      try { ws.close(); } catch (e) { /* ignore */ }
-      ws = null;
-    }
-    if (info) info.textContent = 'водопад: остановлен';
+  function fmt(f) {
+    return f >= 1000 ? (f / 1000).toFixed(3) + ' МГц' : f.toFixed(1) + ' кГц';
   }
+
+  function drawAxis(st) {
+    if (!ga) return;
+    ga.setTransform(1, 0, 0, 1, 0, 0);
+    ga.clearRect(0, 0, WIDTH, AXIS);
+    ga.fillStyle = '#0b0805';
+    ga.fillRect(0, 0, WIDTH, AXIS);
+    ga.font = '10px "Courier New", monospace';
+    ga.textBaseline = 'middle';
+    ga.textAlign = 'center';
+
+    if (!st) return;
+
+    const lo = st.center - st.span / 2;
+    const hi = st.center + st.span / 2;
+    const raw = (hi - lo) / 8;
+    const pow = Math.pow(10, Math.floor(Math.log10(raw)));
+    const norm = raw / pow;
+    const step = (norm <= 1 ? 1 : norm <= 2 ? 2 : norm <= 5 ? 5 : 10) * pow;
+    const first = Math.ceil(lo / step) * step;
+
+    ga.strokeStyle = 'rgba(203, 181, 140, .35)';
+    ga.fillStyle = 'rgba(203, 181, 140, .85)';
+
+    for (let f = first; f <= hi; f += step) {
+      const x = ((f - lo) / (hi - lo)) * WIDTH;
+      ga.beginPath();
+      ga.moveTo(x, 0);
+      ga.lineTo(x, 6);
+      ga.stroke();
+      const label = st.span > 2000 ? (f / 1000).toFixed(1) : f.toFixed(0);
+      ga.fillText(label, Math.max(18, Math.min(WIDTH - 18, x)), 15);
+    }
+  }
+
+  function drawNeedle(st) {
+    if (!gn) return;
+    gn.clearRect(0, 0, WIDTH, H);
+    if (!st) return;
+    const frac = (st.freq - (st.center - st.span / 2)) / st.span;
+    if (frac < 0 || frac > 1) return;
+    const x = Math.round(frac * WIDTH);
+    gn.strokeStyle = 'rgba(255, 60, 60, .9)';
+    gn.lineWidth = 1;
+    gn.beginPath();
+    gn.moveTo(x + 0.5, 0);
+    gn.lineTo(x + 0.5, H);
+    gn.stroke();
+  }
+
+  function updateReadout(st) {
+    if (!st) return;
+    if (freqEl) freqEl.textContent = fmt(st.freq);
+    if (info) {
+      info.textContent = fmt(st.center - st.span / 2) + ' – ' + fmt(st.center + st.span / 2) +
+        ' · ×' + Math.round(Math.pow(2, st.zoom)) + ' · строк ' + rows;
+    }
+    [...bandRow.children].forEach((b) => {
+      const inBand = st.freq >= Number(b.dataset.min) && st.freq <= Number(b.dataset.max);
+      b.classList.toggle('active', inBand);
+    });
+    [...modeRow.children].forEach((b) =>
+      b.classList.toggle('active', b.dataset.mode.toLowerCase() === String(st.mode || mode).toLowerCase()));
+  }
+
+  /* ---------- receiver actions ---------- */
+
+  function tune(freq) {
+    try { receiver().setfreqb(freq); } catch (e) { /* no receiver */ }
+  }
+
+  function setMode(m) {
+    try { receiver().set_mode(m); } catch (e) { /* no receiver */ }
+    mode = m;
+  }
+
+  /* ---------- view ---------- */
+
+  function setView(zoom, start) {
+    if (!running) return;
+    if (zoom === view.zoom && start === view.start) return;
+    view = { zoom, start };
+    if (reloadTimer) clearTimeout(reloadTimer);
+    reloadTimer = setTimeout(() => {
+      reloadTimer = null;
+      if (running) connect(view.zoom, view.start);
+    }, 90);
+  }
+
+  function zoomFull() {
+    const b = bandInfo();
+    setView(0, 0);
+    if (b) syncReadout();
+  }
+
+  function showBand(band) {
+    const st = state();
+    if (!st) return;
+    const width = band.max - band.min;
+    let zoom = 0;
+    while (zoom < st.maxzoom && st.samplerate / Math.pow(2, zoom) > width * 1.6) zoom++;
+    const center = (band.min + band.max) / 2;
+    setView(zoom, startFor(st.base, zoom, center));
+    tune(center);
+  }
+
+  function syncReadout() {
+    const st = state();
+    drawAxis(st);
+    drawNeedle(st);
+    updateReadout(st);
+  }
+
+  /* ---------- stream ---------- */
 
   function connect(zoom, start) {
     if (!running) return;
@@ -74,21 +276,13 @@
     }
 
     const proto = location.protocol === 'https:' ? 'wss://' : 'ws://';
-    const url = proto + location.host + '/wf?zoom=' + zoom + '&start=' + start;
-    const sock = new WebSocket(url);
+    const sock = new WebSocket(proto + location.host + '/wf?zoom=' + zoom + '&start=' + start);
     sock.binaryType = 'arraybuffer';
     ws = sock;
 
-    sock.onopen = () => {
-      if (info) info.textContent = 'водопад: подключён, ждём строки';
-    };
-
     sock.onmessage = (e) => {
       if (typeof e.data === 'string') {
-        if (e.data === 'ready') {
-          ready = true;
-          if (info) info.textContent = 'водопад: поток пошёл';
-        }
+        if (e.data === 'ready') ready = true;
         return;
       }
       const row = new Uint8Array(e.data);
@@ -98,111 +292,182 @@
     sock.onclose = () => {
       ready = false;
       if (!running) return;
-      if (info) info.textContent = 'водопад: переподключение…';
       setTimeout(() => {
-        if (running) connect(lastZoom == null ? zoom : lastZoom, lastStart == null ? start : lastStart);
+        if (running) connect(view.zoom, view.start);
       }, 1500);
     };
-
-    sock.onerror = () => { /* close handler retries */ };
   }
 
-  function frame() {
-    return root.document.getElementById('sdr');
-  }
-
-  function receiverState() {
-    try {
-      const f = frame();
-      const w = f && f.contentWindow;
-      const e = w && w.bi && w.bi[w.band];
-      if (!e) return null;
-      return {
-        zoom: e.zoom,
-        start: e.start,
-        center: e.effcenterfreq,
-        span: e.effsamplerate,
-        maxzoom: e.maxzoom,
-        base: e.samplerate,
-      };
-    } catch (err) {
-      return null;
-    }
-  }
-
-  function describe(st) {
-    if (!st) return 'водопад: нет данных о полосе';
-    const lo = (st.center - st.span / 2).toFixed(1);
-    const hi = (st.center + st.span / 2).toFixed(1);
-    return 'водопад · ' + lo + '–' + hi + ' кГц · строк ' + rows;
-  }
-
-  function tick() {
+  function sync() {
     if (!running) return;
-    const st = receiverState();
+    const b = bandInfo();
 
-    if (st && (st.zoom !== lastZoom || st.start !== lastStart)) {
-      lastZoom = st.zoom;
-      lastStart = st.start;
-      connect(st.zoom, st.start);
+    /* station switched band: adopt its own zoom/start once */
+    if (b && b.band !== lastBand) {
+      lastBand = b.band;
+      view = { zoom: b.zoom, start: b.start };
+      mode = b.mode;
+      connect(view.zoom, view.start);
     }
 
-    if (info) info.textContent = describe(st);
-    setTimeout(tick, 1000);
+    syncReadout();
+    setTimeout(sync, 700);
   }
+
+  /* ---------- input ---------- */
+
+  function freqAtX(clientX) {
+    const st = state();
+    if (!st || !canvas) return null;
+    const r = canvas.getBoundingClientRect();
+    const frac = Math.max(0, Math.min(1, (clientX - r.left) / r.width));
+    return st.center - st.span / 2 + frac * st.span;
+  }
+
+  function onPointerDown(e) {
+    if (!canvas) return;
+    try { canvas.setPointerCapture(e.pointerId); } catch (err) { /* synthetic pointer */ }
+    const st = state();
+    drag = {
+      x: e.clientX,
+      moved: false,
+      center: st ? st.center : null,
+      zoom: st ? st.zoom : 0,
+      span: st ? st.span : 0,
+      base: st ? st.base : null,
+      width: canvas.getBoundingClientRect().width || 1,
+    };
+    e.preventDefault();
+  }
+
+  function onPointerMove(e) {
+    if (!drag || !canvas) return;
+    const dx = e.clientX - drag.x;
+    if (!drag.moved && Math.abs(dx) < 3) return;
+    if (!drag.moved) {
+      drag.moved = true;
+      const st = state();
+      if (st) {
+        drag.center = st.center;
+        drag.zoom = st.zoom;
+        drag.span = st.span;
+        drag.base = st.base;
+      }
+    }
+    if (!drag.base || !drag.span) return;
+    const perPixel = drag.span / drag.width;
+    const center = drag.center - dx * perPixel;
+    setView(drag.zoom, startFor(drag.base, drag.zoom, center));
+  }
+
+  function onPointerUp(e) {
+    if (!drag) return;
+    const moved = drag.moved;
+    const freq = freqAtX(e.clientX);
+    drag = null;
+    if (!moved && freq != null) tune(freq);
+  }
+
+  function onWheel(e) {
+    if (!canvas) return;
+    e.preventDefault();
+    const st = state();
+    const anchor = freqAtX(e.clientX);
+    if (!st || anchor == null) return;
+    const z = Math.max(0, Math.min(st.maxzoom, st.zoom + (e.deltaY < 0 ? 1 : -1)));
+    if (z === st.zoom) return;
+    setView(z, startFor(st.base, z, anchor));
+  }
+
+  /* ---------- setup ---------- */
 
   function start() {
     if (running) return;
     canvas = root.document.getElementById('wfCanvas');
+    axis = root.document.getElementById('wfAxis');
+    needle = root.document.getElementById('wfNeedle');
     info = root.document.getElementById('wfInfo');
-    if (!canvas) return;
+    freqEl = root.document.getElementById('wfFreq');
+    bandRow = root.document.getElementById('wfBands');
+    modeRow = root.document.getElementById('wfModes');
+    if (!canvas || !axis || !needle) return;
 
     g = canvas.getContext('2d');
+    ga = axis.getContext('2d');
+    gn = needle.getContext('2d');
     lut = buildLut();
+
     g.fillStyle = '#0b0805';
-    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.fillRect(0, 0, WIDTH, H);
+    ga.fillStyle = '#0b0805';
+    ga.fillRect(0, 0, WIDTH, AXIS);
+
+    if (!bandRow.children.length) {
+      for (const b of BANDS) {
+        const el = root.document.createElement('button');
+        el.type = 'button';
+        el.textContent = b.label;
+        el.dataset.min = String(b.min);
+        el.dataset.max = String(b.max);
+        el.addEventListener('click', () => showBand(b));
+        bandRow.appendChild(el);
+      }
+    }
+    if (!modeRow.children.length) {
+      for (const m of MODES) {
+        const el = root.document.createElement('button');
+        el.type = 'button';
+        el.textContent = m;
+        el.dataset.mode = m;
+        el.addEventListener('click', () => setMode(m));
+        modeRow.appendChild(el);
+      }
+    }
+
+    canvas.addEventListener('pointerdown', onPointerDown);
+    canvas.addEventListener('pointermove', onPointerMove);
+    canvas.addEventListener('pointerup', onPointerUp);
+    canvas.addEventListener('pointercancel', () => { drag = null; });
+    canvas.addEventListener('wheel', onWheel, { passive: false });
+
+    const fullBtn = root.document.getElementById('wfFull');
+    const clearBtn = root.document.getElementById('wfClear');
+    if (fullBtn) fullBtn.addEventListener('click', zoomFull);
+    if (clearBtn) clearBtn.addEventListener('click', clear);
 
     running = true;
     rows = 0;
-    lastZoom = null;
-    lastStart = null;
+    lastBand = null;
 
-    const st = receiverState();
-    if (st) {
-      lastZoom = st.zoom;
-      lastStart = st.start;
-      connect(st.zoom, st.start);
-    } else {
-      connect(0, 0);
+    const b = bandInfo();
+    view = b ? { zoom: b.zoom, start: b.start } : { zoom: 0, start: 0 };
+    if (b) mode = b.mode;
+    lastBand = b ? b.band : null;
+    connect(view.zoom, view.start);
+    sync();
+  }
+
+  function stop() {
+    running = false;
+    ready = false;
+    if (reloadTimer) {
+      clearTimeout(reloadTimer);
+      reloadTimer = null;
     }
-    tick();
+    if (ws) {
+      try { ws.close(); } catch (e) { /* ignore */ }
+      ws = null;
+    }
   }
 
   function clear() {
-    if (!g || !canvas) return;
+    if (!g) return;
     g.fillStyle = '#0b0805';
-    g.fillRect(0, 0, canvas.width, canvas.height);
+    g.fillRect(0, 0, WIDTH, H);
     rows = 0;
   }
 
-  function tuneAt(clientX) {
-    const st = receiverState();
-    if (!st || !canvas) return;
-    const rect = canvas.getBoundingClientRect();
-    const frac = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-    const freq = st.center - st.span / 2 + frac * st.span;
-    try {
-      frame().contentWindow.postMessage('tune ' + freq.toFixed(2), '*');
-    } catch (e) { /* no receiver */ }
-  }
-
-  root.addEventListener('DOMContentLoaded', () => {
-    const c = root.document.getElementById('wfCanvas');
-    const btn = root.document.getElementById('wfClear');
-    if (c) c.addEventListener('click', (e) => tuneAt(e.clientX));
-    if (btn) btn.addEventListener('click', clear);
-  });
-
-  root.WF = { start, stop, clear, get ready() { return ready; } };
+  root.WF = { start, stop, clear, zoomFull, get ready() { return ready; }, setMode, showBand,
+    get view() { return { zoom: view.zoom, start: view.start, rows, ws: !!ws }; } };
 
 })(typeof window !== 'undefined' ? window : globalThis);

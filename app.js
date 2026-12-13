@@ -391,11 +391,17 @@ window.addEventListener('message', (e) => {
 const pipBody = document.getElementById('pipBody');
 const pipToggle = document.getElementById('pipToggle');
 
-pipToggle.addEventListener('click', () => {
-  const hidden = pipBody.hidden;
-  pipBody.hidden = !hidden;
-  pipToggle.textContent = hidden ? '−' : '+';
-});
+const siteBtn = document.getElementById('siteBtn');
+
+function setReceiverVisible(visible) {
+  pipBody.hidden = !visible;
+  pipToggle.textContent = visible ? '−' : '+';
+  siteBtn.classList.toggle('off', !visible);
+}
+
+pipToggle.addEventListener('click', () => setReceiverVisible(pipBody.hidden));
+siteBtn.addEventListener('click', () => setReceiverVisible(pipBody.hidden));
+siteBtn.classList.toggle('off', pipBody.hidden);
 
 /* ---------- AI ---------- */
 
@@ -998,6 +1004,7 @@ const wfJumpBtn = document.getElementById('wfJumpBtn');
 
 function jumpToWaterfall() {
   try {
+    if (pipBody.hidden) setReceiverVisible(true);
     const w = sdrFrame.contentWindow;
     const doc = w && w.document;
     if (!doc) return;
@@ -1042,7 +1049,7 @@ function updateSdrStatus() {
     sdrStatusEl.textContent = 'audio ' + ctx + ' · ws ' + wsId + ' · ' + muted +
       (tap ? ' · tap ' + tap.silent.gain.value : '');
 
-    if (tap && !wfStarted && window.WF) {
+    if (!wfStarted && window.WF && w && w.bi && w.bi[w.band]) {
       wfStarted = true;
       WF.start();
     }
