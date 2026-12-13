@@ -1,6 +1,9 @@
 'use strict';
 
-/* Decoder panel: WAV files or live tab audio -> text. */
+/* Decoder panel: WAV files, receiver tap or tab audio -> text.
+   Agent observer, speech recognition and the AI question are separate paths. */
+
+/* ---------- elements ---------- */
 
 const decoderSel = document.getElementById('decoderSel');
 const alphabetSel = document.getElementById('alphabetSel');
@@ -18,6 +21,16 @@ const decMeta = document.getElementById('decMeta');
 const decToggle = document.getElementById('decToggle');
 const decBody = document.getElementById('decBody');
 const decArrow = document.getElementById('decArrow');
+const speechOut = document.getElementById('speechOut');
+const aiOut = document.getElementById('aiOut');
+
+const RELAY_MODE = location.protocol === 'http:' || location.protocol === 'https:';
+const PAGE_ORIGIN = location.protocol === 'file:' ? 'null' : location.origin;
+
+sdrFrame.src = (RELAY_MODE ? '/sdr/' : 'http://websdr.ewi.utwente.nl:8901/') +
+  '?messageorigin=' + encodeURIComponent(PAGE_ORIGIN);
+
+/* ---------- decoder registry ---------- */
 
 function rttyRun(samples, fs, baud) {
   const sh = parseFloat(setShift.value);
@@ -45,6 +58,7 @@ const DECODERS = {
       const r = CW.decode(samples, fs, tone, alphabetSel.value, opts);
       return {
         text: r.text,
+        looksLikeText: r.looksLikeText,
         meta: 'тон ' + Math.round(r.tone) + ' Гц · точка ' + Math.round(r.unitMs) +
           ' мс · ~' + Math.round(1200 / Math.max(1, r.unitMs)) + ' wpm · полоса ' +
           r.bw + ' Гц · кач. ' + r.quality.toFixed(2) + ' · ' +
@@ -58,28 +72,88 @@ const DECODERS = {
 
 const current = () => DECODERS[decoderSel.value] || DECODERS.cw;
 
-/* served by the relay? then the receiver page comes through /sdr/ and our
-   audio tap (tap.js) is injected into it. Otherwise embed the site directly. */
-const RELAY_MODE = location.protocol === 'http:' || location.protocol === 'https:';
-const PAGE_ORIGIN = location.protocol === 'file:' ? 'null' : location.origin;
-sdrFrame.src = (RELAY_MODE ? '/sdr/' : 'http://websdr.ewi.utwente.nl:8901/') +
-  '?messageorigin=' + PAGE_ORIGIN;
-
 let lastDecode = null;
 let liveSpectrum = null;
 let liveBuffer = null;
 let liveBufferFs = 0;
 
-/* ---------- WAV input ---------- */
+/* ---------- decoding (worker when served by the relay) ---------- */
+
+let decodeWorker = null;
+let decodeSeq = 0;
+const decodePending = new Map();
+
+function ensureWorker() {
+  if (!RELAY_MODE || decodeWorker !== null) return decodeWorker;
+  try {
+    decodeWorker = new Worker('/cw-worker.js');
+    decodeWorker.onmessage = (e) => {
+      const { id, result, error } = e.data || {};
+      const p = decodePending.get(id);
+      if (!p) return;
+      decodePending.delete(id);
+      if (error) p.reject(new Error(error));
+      else p.resolve(result);
+    };
+    decodeWorker.onerror = () => { decodeWorker = null; };
+  } catch (e) {
+    decodeWorker = null;
+  }
+  return decodeWorker;
+}
+
+function decodeAsync(samples, fs) {
+  const w = ensureWorker();
+  if (!w) {
+    return new Promise((resolve, reject) => {
+      setTimeout(() => {
+        try { resolve(current().run(samples, fs)); } catch (e) { reject(e); }
+      }, 0);
+    });
+  }
+
+  const id = ++decodeSeq;
+  const decoder = decoderSel.value;
+  const params = {
+    tone: parseFloat(setTone.value) || null,
+    unitMs: parseFloat(setUnit.value) || null,
+    bw: parseFloat(setBw.value) || null,
+    shift: parseFloat(setShift.value) || null,
+    alphabet: alphabetSel.value,
+  };
+  const copy = Float32Array.from(samples);
+
+  return new Promise((resolve, reject) => {
+    decodePending.set(id, { resolve, reject });
+    w.postMessage({ id, decoder, params, fs, samples: copy }, [copy.buffer]);
+    setTimeout(() => {
+      if (!decodePending.has(id)) return;
+      decodePending.delete(id);
+      try { resolve(current().run(samples, fs)); } catch (e) { reject(e); }
+    }, 60000);
+  });
+}
+
+/* ---------- WAV ---------- */
 
 async function handleFile(file) {
   if (!file) return;
+  out.textContent = '';
   decMeta.textContent = 'читаю ' + file.name + '…';
+
+  let parsed;
   try {
     const buf = await file.arrayBuffer();
-    const { fs, samples } = CW.parseWav(buf);
-    const res = current().run(samples, fs);
-    lastDecode = { text: res.text, meta: res.meta, decoder: current().name };
+    parsed = CW.parseWav(buf);
+  } catch (e) {
+    decMeta.textContent = 'не смог: ' + e.message;
+    return;
+  }
+
+  decMeta.textContent = file.name + ' · декодирую…';
+  try {
+    const res = await decodeAsync(parsed.samples, parsed.fs);
+    lastDecode = { text: res.text, meta: res.meta, decoder: current().name, looksLikeText: !!res.looksLikeText };
     out.textContent = res.text || '(ничего не распознано)';
     decMeta.textContent = file.name + ' · ' + res.meta;
   } catch (e) {
@@ -96,13 +170,15 @@ document.addEventListener('drop', (e) => {
   if (f) handleFile(f);
 });
 
-/* ---------- live tab audio ---------- */
+/* ---------- live decoder ---------- */
 
 let liveCtx = null;
 let liveStream = null;
 let liveProc = null;
 let liveSrc = null;
 let liveDecoder = null;
+let liveMode = null;          /* 'tap' | 'capture' */
+let tapLive = false;
 
 function goertzelMag(seg, fs, f) {
   const c = 2 * Math.cos(2 * Math.PI * f / fs);
@@ -141,6 +217,10 @@ function spectrumSummary(samples, fs) {
   };
 }
 
+/* overlap merge: grows text by the part of `next` that is not already at the
+   end of `done`, so sliding windows do not duplicate characters */
+const mergeText = UTIL.mergeText;
+
 function makeLive(fs, runFn, onText) {
   const maxLen = Math.round(fs * 10);
   const step = Math.round(fs * 3);
@@ -149,21 +229,13 @@ function makeLive(fs, runFn, onText) {
   let since = 0;
   let committed = '';
 
-  function merge(done, next) {
-    const max = Math.min(done.length, next.length);
-    for (let k = max; k > 0; k--) {
-      if (done.endsWith(next.slice(0, k))) return done + next.slice(k);
-    }
-    return done + next;
-  }
-
   function run() {
     liveSpectrum = spectrumSummary(buf.subarray(0, len), fs);
     liveBuffer = buf.slice(0, len);
     liveBufferFs = fs;
     const res = runFn(buf.subarray(0, len), fs);
     if (!res.text) return;
-    const merged = merge(committed, res.text);
+    const merged = mergeText(committed, res.text);
     if (merged !== committed) {
       committed = merged;
       onText(committed);
@@ -190,10 +262,35 @@ function makeLive(fs, runFn, onText) {
     }
   }
 
-  return { feed, flush: run };
+  function reset() {
+    len = 0;
+    since = 0;
+    committed = '';
+    liveBuffer = null;
+    liveSpectrum = null;
+  }
+
+  return { feed, reset, flush: run, get text() { return committed; } };
 }
 
-async function startLive() {
+function liveOnText(text) {
+  out.textContent = text;
+  lastDecode = { text, meta: 'LIVE · ' + current().name, decoder: current().name };
+}
+
+/* the relay's tap already carries the receiver audio: no tab sharing needed */
+function startLiveFromTap() {
+  if (liveDecoder) return;
+  const rate = 48000;
+  liveDecoder = makeLive(rate, (s, fs) => current().run(s, fs), liveOnText);
+  tapLive = true;
+  liveMode = 'tap';
+  liveBtn.hidden = true;
+  liveStop.hidden = false;
+  decMeta.textContent = 'LIVE · ' + current().name + ' · звук приёмника (tap)';
+}
+
+async function startLiveCapture() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getDisplayMedia) {
     decMeta.textContent = 'LIVE: браузер не умеет захват вкладки';
     return;
@@ -209,10 +306,7 @@ async function startLive() {
     liveCtx = new AudioContext();
     liveSrc = liveCtx.createMediaStreamSource(stream);
     liveProc = liveCtx.createScriptProcessor(4096, 1, 1);
-    liveDecoder = makeLive(liveCtx.sampleRate, (s, fs) => current().run(s, fs), (text) => {
-      out.textContent = text;
-      lastDecode = { text, meta: 'LIVE · ' + current().name, decoder: current().name };
-    });
+    liveDecoder = makeLive(liveCtx.sampleRate, (s, fs) => current().run(s, fs), liveOnText);
     liveProc.onaudioprocess = (e) => liveDecoder.feed(e.inputBuffer.getChannelData(0));
     liveSrc.connect(liveProc);
     liveProc.connect(liveCtx.destination);
@@ -220,6 +314,7 @@ async function startLive() {
     const video = stream.getVideoTracks()[0];
     if (video) video.addEventListener('ended', stopLive);
 
+    liveMode = 'capture';
     liveBtn.hidden = true;
     liveStop.hidden = false;
     decMeta.textContent = 'LIVE · ' + current().name + ' · декод раз в 3 с';
@@ -230,15 +325,32 @@ async function startLive() {
   }
 }
 
+function startLive() {
+  if (tapAvailable()) startLiveFromTap();
+  else startLiveCapture();
+}
+
 function stopLive() {
+  tapLive = false;
   try { if (liveProc) liveProc.disconnect(); } catch (e) { /* ignore */ }
   try { if (liveSrc) liveSrc.disconnect(); } catch (e) { /* ignore */ }
   if (liveCtx) liveCtx.close().catch(() => {});
   if (liveStream) liveStream.getTracks().forEach((t) => t.stop());
   liveCtx = liveStream = liveProc = liveSrc = liveDecoder = null;
+  liveMode = null;
   liveBtn.hidden = false;
   liveStop.hidden = true;
   decMeta.textContent = 'LIVE остановлен';
+  if (agentRunning) agentStop('LIVE остановлен');
+}
+
+function tapAvailable() {
+  try {
+    const w = sdrFrame.contentWindow;
+    return RELAY_MODE && !!(w && w.__sdrTap);
+  } catch (e) {
+    return false;
+  }
 }
 
 liveBtn.addEventListener('click', startLive);
@@ -246,6 +358,8 @@ liveStop.addEventListener('click', stopLive);
 
 clearBtn.addEventListener('click', () => {
   out.textContent = '';
+  if (liveDecoder) liveDecoder.reset();
+  lastDecode = null;
   decMeta.textContent = 'WAV или LIVE';
 });
 
@@ -253,6 +367,23 @@ decToggle.addEventListener('click', () => {
   const closed = decBody.hidden;
   decBody.hidden = !closed;
   decArrow.textContent = closed ? '▾' : '▸';
+});
+
+/* receiver PCM: feeds LIVE only when LIVE was started from the tap */
+function fromReceiver(e) {
+  try {
+    return e.source === sdrFrame.contentWindow;
+  } catch (err) {
+    return false;
+  }
+}
+
+window.addEventListener('message', (e) => {
+  const d = e.data;
+  if (!d || d.type !== 'sdr-pcm' || !Array.isArray(d.samples)) return;
+  if (!fromReceiver(e)) return;
+  if (!tapLive || !liveDecoder) return;
+  liveDecoder.feed(Float32Array.from(d.samples));
 });
 
 /* ---------- receiver window ---------- */
@@ -266,10 +397,9 @@ pipToggle.addEventListener('click', () => {
   pipToggle.textContent = hidden ? '−' : '+';
 });
 
-/* ---------- AI observer ---------- */
+/* ---------- AI ---------- */
 
 const aiBtn = document.getElementById('aiBtn');
-const aiOut = document.getElementById('aiOut');
 const aiEndpoint = document.getElementById('aiEndpoint');
 const aiModel = document.getElementById('aiModel');
 const obsStart = document.getElementById('obsStart');
@@ -283,22 +413,26 @@ const obsLog = document.getElementById('obsLog');
 
 const AI_ENDPOINT_DEFAULT = 'http://127.0.0.1:8080/v1/chat/completions';
 const AI_MODEL_DEFAULT = 'qwen3-4b';
-const AI_SYSTEM = 'Ты радионаблюдатель-эксперт по КВ-связи. Тебе дают результат автоматической ' +
+
+const AI_SYSTEM_CHAT = 'Ты радионаблюдатель-эксперт по КВ-связи. Тебе дают результат автоматической ' +
   'расшифровки записи и параметры сигнала. Объясни коротко (3–6 строк), что это могло быть и что ' +
-  'проверить дальше. Не выдумывай позывные, частоты и факты, которых нет в данных. Отвечай по-русски, без воды.';
+  'проверить дальше. Не выдумывай позывные, частоты и факты, которых нет в данных. Отвечай по-русски.';
+
+const AI_SYSTEM_JSON = 'Отвечай ТОЛЬКО одним JSON-объектом, без текста до и после, без markdown. ' +
+  'Не выдумывай данные, которых нет во входных данных.';
 
 aiEndpoint.value = localStorage.getItem('ai.endpoint') || AI_ENDPOINT_DEFAULT;
 aiModel.value = localStorage.getItem('ai.model') || AI_MODEL_DEFAULT;
 
 aiBtn.addEventListener('click', askAi);
 
-async function askModel(user) {
+async function askModel(user, systemText) {
   const endpoint = aiEndpoint.value.trim();
   const model = aiModel.value.trim();
   localStorage.setItem('ai.endpoint', endpoint);
   localStorage.setItem('ai.model', model);
 
-  const system = AI_SYSTEM + (/qwen3/i.test(model) ? ' /no_think' : '');
+  const system = (systemText || AI_SYSTEM_CHAT) + (/qwen3/i.test(model) ? ' /no_think' : '');
 
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), 180000);
@@ -348,7 +482,7 @@ async function askAi() {
   const user = 'Декодер: ' + lastDecode.decoder + '\nПараметры: ' + lastDecode.meta +
     '\nТекст:\n' + String(lastDecode.text).slice(0, 4000);
   try {
-    aiOut.textContent = await askModel(user);
+    aiOut.textContent = await askModel(user, AI_SYSTEM_CHAT);
   } catch (e) {
     aiOut.textContent = aiError(e);
   } finally {
@@ -368,6 +502,7 @@ let agentDwellSec = 5;
 let agentListenedAt = null;
 let agentHeard = '';
 let agentVerdict = null;
+let agentGeneration = 0;
 const agentVisited = new Map();
 const obsLines = [];
 
@@ -382,28 +517,21 @@ function obsLogLine(line) {
 
 function obsTune(f) {
   try {
-    document.getElementById('sdr').contentWindow.postMessage('tune ' + Number(f).toFixed(2), '*');
+    sdrFrame.contentWindow.postMessage('tune ' + Number(f).toFixed(2), '*');
   } catch (e) { /* frame gone */ }
 }
 
 function agentStop(msg) {
   agentRunning = false;
+  agentGeneration++;
   obsStartBtn.hidden = false;
   obsStopBtn.hidden = true;
   if (obsLines.length) obsSaveBtn.hidden = false;
   if (msg) obsLogLine('# ' + msg);
 }
 
-function parseAction(raw) {
-  if (!raw) return null;
-  const m = String(raw).match(/\{[\s\S]*\}/);
-  if (!m) return null;
-  try {
-    return JSON.parse(m[0]);
-  } catch (e) {
-    return null;
-  }
-}
+/* first complete JSON object anywhere in the reply, ignoring trailing prose */
+const parseAction = UTIL.parseAction;
 
 function spectrumLine() {
   if (!liveSpectrum) return 'спектр: нет данных';
@@ -411,11 +539,16 @@ function spectrumLine() {
   return 'спектр: ' + top + ' · rms ' + liveSpectrum.rms.toFixed(3);
 }
 
+function directionWord() {
+  return agentDir > 0 ? 'вверх' : 'вниз';
+}
+
 async function agentDecide(obs) {
+  const step = agentDir > 0 ? 'выше' : 'ниже';
   const user = [
-    'Ты автономный наблюдатель за КВ-диапазоном, обход идёт от ' + agentStartKHz + ' к ' + agentEndKHz +
-      ' кГц (' + (agentDir > 0 ? 'вверх' : 'вниз') + ').',
-    'На каждом шаге верни РОВНО один JSON-объект, без текста вокруг.',
+    'Ты автономный наблюдатель за КВ-диапазоном.',
+    'Обход идёт от ' + agentStartKHz + ' к ' + agentEndKHz + ' кГц (' + directionWord() + ').',
+    'Верни РОВНО один JSON-объект, без текста вокруг.',
     'Действия:',
     '  {"action":"tune","freq":<кГц в пределах обхода>}',
     '  {"action":"decoder","name":"cw"}',
@@ -424,45 +557,45 @@ async function agentDecide(obs) {
     '  {"action":"stop"}',
     'decoder: cw | rtty50 | rtty4545.',
     'Наблюдение: ' + JSON.stringify(obs),
-    'После каждого tune ты автоматически слушаешь частоту, не нужно просить wait только ради прослушивания.',
-    'Если в спектре или тексте есть сигнал — попробуй подходящий декодер и увеличь паузу; если тишина — tune ниже на 5–25 кГц.',
+    'После каждого tune звук слушается автоматически, отдельный wait для прослушивания не нужен.',
+    'Если в спектре или тексте есть сигнал — выбери подходящий декодер и увеличь паузу; ' +
+      'если тишина — tune ' + step + ' на 5–25 кГц.',
+    'Если сигнал уже разобран, возвращайся к cw.',
     'Не возвращайся на частоты, где уже был, и не задерживайся на одной частоте больше двух шагов.',
   ].join('\n');
-  const raw = await askModel(user);
+  const raw = await askModel(user, AI_SYSTEM_JSON);
   return { raw, action: parseAction(raw) };
 }
 
-function meaningful(text) {
-  const t = String(text).replace(/[\s\/]/g, '');
-  if (t.length < 3) return '';
-  let et = 0;
-  for (const ch of t) if (ch === 'E' || ch === 'T') et++;
-  if (et / t.length > 0.7) return '';
-  return String(text).trim();
-}
+/* latin and cyrillic single-letter filler both count as noise */
+const meaningful = UTIL.meaningful;
 
 async function agentJudge(text) {
-  const user = 'Ты оцениваешь расшифровку радиоперехвата (RTTY/CW), полученную автоматическим декодером.\n' +
+  const user = 'Оцени расшифровку радиоперехвата (RTTY/CW) от автоматического декодера.\n' +
     'Текст:\n' + String(text).slice(-800) + '\n\n' +
-    'Реши, есть ли в этом осмысленный сигнал или это шум/мусор декодера.\n' +
+    'Реши, есть ли осмысленный сигнал или это шум/мусор декодера.\n' +
     'Правила:\n' +
     '- ШУМ: почти только одиночные E и T, редкие случайные буквы, нет слов, цифр, позывных.\n' +
-    '- СИГНАЛ: есть позывные (вида DL7NX, K0TE, DDH47), CQ/DE, цифры или кодовые группы, осмысленные слова.\n' +
-    '- evidence обязан быть ТОЧНОЙ подстрокой из текста выше. Не выдумывай позывные.\n' +
+    '- СИГНАЛ: позывные (DL7NX, K0TE, DDH47), CQ/DE, цифры или кодовые группы, осмысленные слова.\n' +
+    '- evidence: ТОЧНАЯ подстрока из текста выше, без изменений. Не выдумывай позывные.\n' +
     '- Если сомневаешься - signal:false.\n' +
-    'Ответь РОВНО одним JSON без текста вокруг: ' +
-    '{"signal":true|false,"kind":"cw|rtty|voice|noise|unknown","evidence":"точная цитата","why":"кратко по-русски"}';
-  const raw = await askModel(user);
+    'Ответь одним JSON: ' +
+    '{"signal":true|false,"kind":"cw|rtty|voice|noise|unknown","evidence":"точная цитата","why":"кратко"}';
+  const raw = await askModel(user, AI_SYSTEM_JSON);
   const parsed = parseAction(raw) || {};
+
   let signal = parsed.signal === true;
   const evidence = String(parsed.evidence || '');
-  if (signal && evidence) {
-    const tokens = evidence.toUpperCase().match(/[A-Z0-9]{4,}/g) || [];
-    const found = tokens.some((t) => String(text).toUpperCase().includes(t));
-    if (!found) signal = false;
-  } else if (signal && !evidence) {
-    signal = false;
+
+  if (signal) {
+    /* the quote must really occur in the transcript: compare alphanumeric runs
+       so spacing between letters and cyrillic text do not break the check */
+    const haystack = String(text).toUpperCase().replace(/[^\p{L}\p{N}]/gu, '');
+    const runs = evidence.toUpperCase().match(/[\p{L}\p{N}]{4,}/gu) || [];
+    const hit = runs.some((r) => haystack.includes(r.replace(/[^\p{L}\p{N}]/gu, '')));
+    if (!hit) signal = false;
   }
+
   return {
     signal,
     kind: String(parsed.kind || 'unknown'),
@@ -473,10 +606,12 @@ async function agentJudge(text) {
 async function agentListen() {
   if (agentListenedAt === agentFreq) return;
   agentListenedAt = agentFreq;
+  const gen = agentGeneration;
 
   const from = lastDecode ? lastDecode.text.length : 0;
   obsLogLine('… слушаю ' + agentDwellSec + ' с');
   await sleepMs(agentDwellSec * 1000);
+  if (gen !== agentGeneration) return;
 
   const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
   let interesting = false;
@@ -491,11 +626,12 @@ async function agentListen() {
       obsLogLine(aiError(e));
     }
   }
+  if (gen !== agentGeneration) return;
 
   agentHeard = interesting ? heard : meaningful(heard);
 
   if (!interesting && liveBuffer && liveBufferFs) {
-    /* CW was just noise: try the RTTY decoders on the same audio */
+    /* CW heard only noise: try RTTY on the same audio */
     for (const id of ['rtty50', 'rtty4545']) {
       let r;
       try {
@@ -504,7 +640,7 @@ async function agentListen() {
         continue;
       }
       const m = meaningful(r.text);
-      if (m && (r.ratio || 0) >= 0.9) {
+      if (m && r.looksLikeText && (r.ratio || 0) >= 0.9) {
         agentHeard = m;
         interesting = true;
         decoderSel.value = id;
@@ -512,6 +648,7 @@ async function agentListen() {
         break;
       }
     }
+    if (!interesting) decoderSel.value = 'cw';
   }
 
   if (interesting) {
@@ -520,6 +657,7 @@ async function agentListen() {
     obsLogLine('… сигнал есть, слушаю ещё ' + extra + ' с');
     const from2 = lastDecode ? lastDecode.text.length : 0;
     await sleepMs(extra * 1000);
+    if (gen !== agentGeneration) return;
     const more = lastDecode ? lastDecode.text.slice(from2).trim() : '';
     if (more) {
       obsLogLine('ещё: ' + more.slice(-400));
@@ -531,14 +669,16 @@ async function agentListen() {
   }
 }
 
+/* returns false when the sweep is finished instead of parking on the edge */
 function agentGoTo(f) {
   const low = Math.min(agentStartKHz, agentEndKHz);
   const high = Math.max(agentStartKHz, agentEndKHz);
+
   let target = f;
   if (!(target >= low && target <= high)) target = agentFreq + agentDir * agentStepKHz;
 
   let guard = 0;
-  while (guard++ < 200) {
+  while (guard++ < 400) {
     const seen = agentVisited.get(Math.round(target)) || 0;
     if (seen === 0) break;
     if (seen >= 2 || !agentHeard) {
@@ -548,14 +688,18 @@ function agentGoTo(f) {
     break;
   }
 
-  target = Math.min(high, Math.max(low, target));
+  if (target < low || target > high) return false;
+
   agentVisited.set(Math.round(target), (agentVisited.get(Math.round(target)) || 0) + 1);
   agentFreq = target;
   obsTune(target);
+  return true;
 }
 
 async function agentLoop() {
-  while (agentRunning) {
+  const gen = agentGeneration;
+
+  while (agentRunning && gen === agentGeneration) {
     const past = agentDir < 0 ? agentFreq < agentEndKHz - 1e-9 : agentFreq > agentEndKHz + 1e-9;
     if (past) {
       agentStop('дошли до границы');
@@ -565,7 +709,7 @@ async function agentLoop() {
     obsLogLine('--- ' + agentFreq.toFixed(1) + ' kHz · ' + current().name + ' ---');
 
     await agentListen();
-    if (!agentRunning) return;
+    if (!agentRunning || gen !== agentGeneration) return;
 
     const obs = {
       freq_khz: Number(agentFreq.toFixed(1)),
@@ -585,19 +729,21 @@ async function agentLoop() {
       agentStop('остановлено: ошибка AI');
       return;
     }
+    if (!agentRunning || gen !== agentGeneration) return;
 
     const act = decision.action;
     obsLogLine('AI: ' + String(decision.raw || '').replace(/\s+/g, ' ').trim().slice(0, 260));
 
     if (!act || !act.action) {
-      agentGoTo(agentFreq + agentDir * agentStepKHz);
+      if (!agentGoTo(agentFreq + agentDir * agentStepKHz)) { agentStop('дошли до границы'); return; }
       continue;
     }
 
     switch (act.action) {
       case 'tune': {
         const f = Number(act.freq);
-        agentGoTo(Number.isFinite(f) ? f : agentFreq + agentDir * agentStepKHz);
+        const next = Number.isFinite(f) ? f : agentFreq + agentDir * agentStepKHz;
+        if (!agentGoTo(next)) { agentStop('дошли до границы'); return; }
         break;
       }
       case 'decoder': {
@@ -610,6 +756,7 @@ async function agentLoop() {
         const from = lastDecode ? lastDecode.text.length : 0;
         obsLogLine('… жду ' + secs + ' с');
         await sleepMs(secs * 1000);
+        if (gen !== agentGeneration) return;
         const heard = lastDecode ? lastDecode.text.slice(from).trim() : '';
         if (heard) obsLogLine('услышано: ' + heard.slice(-500));
         break;
@@ -621,12 +768,14 @@ async function agentLoop() {
         agentStop('модель завершила обход');
         return;
       default:
-        agentGoTo(agentFreq + agentDir * agentStepKHz);
+        if (!agentGoTo(agentFreq + agentDir * agentStepKHz)) { agentStop('дошли до границы'); return; }
     }
   }
 }
 
 async function agentStart() {
+  if (agentRunning) return;
+
   const start = parseFloat(obsStart.value);
   const end = parseFloat(obsEnd.value);
   const step = parseFloat(obsStep.value);
@@ -636,11 +785,15 @@ async function agentStart() {
     obsLogLine('проверь параметры: от и до различаются, шаг > 0, пауза >= 3');
     return;
   }
+
   if (!liveDecoder) {
-    await startLive();
-    if (!liveDecoder) {
-      obsLogLine('нужен LIVE-захват: разреши «поделиться звуком вкладки»');
-      return;
+    if (tapAvailable()) startLiveFromTap();
+    else {
+      await startLiveCapture();
+      if (!liveDecoder) {
+        obsLogLine('нужен LIVE: разреши «поделиться звуком вкладки»');
+        return;
+      }
     }
   }
 
@@ -654,6 +807,7 @@ async function agentStart() {
   agentHeard = '';
   agentVisited.clear();
   agentRunning = true;
+  agentGeneration++;
   obsStartBtn.hidden = true;
   obsStopBtn.hidden = false;
   obsLogLine('# агент ' + start + ' → ' + end + ' кГц, шаг ' + step + ', пауза ' + dwell + ' с, ' + aiModel.value);
@@ -672,7 +826,7 @@ obsSaveBtn.addEventListener('click', () => {
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 });
 
-/* ---------- continuous speech (relay /asr -> whisper.cpp) ---------- */
+/* ---------- speech (relay /asr -> whisper.cpp) ---------- */
 
 const speechBtn = document.getElementById('speechBtn');
 
@@ -684,15 +838,16 @@ let asrBusy = false;
 let asrLast = '';
 let asrTimer = null;
 
-/* rolling receiver audio for speech; starts no decoder */
+/* rolling receiver audio; independent of the decoder and of the ♪ gain */
 window.addEventListener('message', (e) => {
   const d = e.data;
   if (!d || d.type !== 'sdr-pcm' || !Array.isArray(d.samples)) return;
+  if (!fromReceiver(e)) return;
   asrRate = d.rate;
   const chunk = Float32Array.from(d.samples);
   asrChunks.push(chunk);
   asrLen += chunk.length;
-  const max = Math.round(asrRate * 15);
+  const max = Math.round(asrRate * 20);
   while (asrLen > max && asrChunks.length > 1) {
     asrLen -= asrChunks.shift().length;
   }
@@ -700,15 +855,15 @@ window.addEventListener('message', (e) => {
 
 function asrTake(seconds) {
   const need = Math.round(seconds * asrRate);
-  const out = new Float32Array(Math.min(need, asrLen));
-  let o = out.length;
+  const outBuf = new Float32Array(Math.min(need, asrLen));
+  let o = outBuf.length;
   for (let i = asrChunks.length - 1; i >= 0 && o > 0; i--) {
     const c = asrChunks[i];
     const take = Math.min(c.length, o);
     o -= take;
-    out.set(c.subarray(c.length - take), o);
+    outBuf.set(c.subarray(c.length - take), o);
   }
-  return out;
+  return outBuf;
 }
 
 function encodeWav(samples, rate) {
@@ -730,9 +885,16 @@ function asrRms(a) {
   return Math.sqrt(s / (a.length || 1));
 }
 
+function speechLine(text) {
+  if (!speechOut) return;
+  speechOut.hidden = false;
+  speechOut.textContent += (speechOut.textContent ? '\n' : '') + text;
+  speechOut.scrollTop = speechOut.scrollHeight;
+}
+
 async function asrOnce() {
   if (!asrLen || asrBusy || !asrRunning) return;
-  const buf = asrTake(10);
+  const buf = asrTake(12);
   if (asrRms(buf) < 0.005) return;
 
   asrBusy = true;
@@ -745,14 +907,10 @@ async function asrOnce() {
     const letters = text.replace(/[^\p{L}\p{N}]/gu, '').length;
     if (text && letters >= 2 && text !== asrLast && conf >= 0.6) {
       asrLast = text;
-      aiOut.hidden = false;
-      aiOut.textContent += (aiOut.textContent ? '\n' : '') +
-        '[' + (data.language || '?') + ' ' + conf.toFixed(2) + '] ' + text;
-      aiOut.scrollTop = aiOut.scrollHeight;
+      speechLine('[' + (data.language || '?') + ' ' + conf.toFixed(2) + '] ' + text);
     }
   } catch (e) {
-    aiOut.hidden = false;
-    aiOut.textContent += '\nASR: ' + e.message;
+    speechLine('ASR: ' + e.message);
     speechStop();
   } finally {
     asrBusy = false;
@@ -779,49 +937,11 @@ speechBtn.addEventListener('click', () => {
   asrRunning = true;
   asrLast = '';
   speechBtn.textContent = 'STOP SPEECH';
-  aiOut.hidden = false;
+  if (speechOut) speechOut.hidden = false;
   speechLoop();
 });
 
-/* ---------- audio unlock ---------- */
-
-/* browsers keep the receiver's AudioContext suspended until a user gesture;
-   the first click or key anywhere on our page resumes it. */
-function unlockSdrAudio() {
-  try {
-    const w = sdrFrame.contentWindow;
-    if (!w || !w.document) return;
-    const doc = w.document;
-
-    if (doc.ct && doc.ct.state === 'suspended') doc.ct.resume();
-    if (w.soundapplet) {
-      w.soundapplet.mute(0);
-      w.soundapplet.audioresume();
-    }
-
-    /* also press their own controls, in case audio was never started */
-    const startBtn = [...doc.querySelectorAll('input[type=button], button')]
-      .find((b) => /start audio/i.test(b.value || b.textContent || ''));
-    if (startBtn) startBtn.click();
-
-    const mute = doc.getElementById('mutecheckbox');
-    if (mute && mute.checked) mute.click();
-
-    const vol = doc.getElementById('volumecontrol2');
-    if (vol && Number(vol.value) <= -20) {
-      vol.value = '0';
-      vol.dispatchEvent(new Event('input'));
-      vol.dispatchEvent(new Event('change'));
-    }
-
-    sendSdrAudio();
-  } catch (e) { /* cross-origin or no sdr */ }
-}
-
-document.addEventListener('pointerdown', unlockSdrAudio, true);
-document.addEventListener('keydown', unlockSdrAudio, true);
-
-/* ---------- receiver sound switch ---------- */
+/* ---------- receiver audio ---------- */
 
 const sdrSoundBtn = document.getElementById('sdrSoundBtn');
 let sdrSoundOn = true;
@@ -837,6 +957,39 @@ sdrSoundBtn.addEventListener('click', () => {
   sdrSoundBtn.classList.toggle('off', !sdrSoundOn);
   sendSdrAudio();
 });
+
+let tappedStartButton = false;
+
+/* browsers keep the receiver's AudioContext suspended until a gesture; the
+   first click or key resumes it. The user's own mute choice is preserved. */
+function unlockSdrAudio() {
+  try {
+    const w = sdrFrame.contentWindow;
+    if (!w || !w.document) return;
+    const doc = w.document;
+
+    if (doc.ct && doc.ct.state === 'suspended') doc.ct.resume();
+
+    if (w.soundapplet) {
+      w.soundapplet.audioresume();
+      w.soundapplet.mute(sdrSoundOn ? 0 : 1);
+    }
+
+    if (!tappedStartButton) {
+      const startBtn = [...doc.querySelectorAll('input[type=button], button')]
+        .find((b) => /start audio/i.test(b.value || b.textContent || ''));
+      if (startBtn) {
+        startBtn.click();
+        tappedStartButton = true;
+      }
+    }
+
+    sendSdrAudio();
+  } catch (e) { /* cross-origin or no sdr */ }
+}
+
+document.addEventListener('pointerdown', unlockSdrAudio, true);
+document.addEventListener('keydown', unlockSdrAudio, true);
 
 /* ---------- receiver status ---------- */
 

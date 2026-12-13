@@ -191,6 +191,14 @@ body {
 }
 .ai-out[hidden] { display: none; }
 
+.speech-out {
+  min-height: 0;
+  max-height: 30vh;
+  border-color: #3f5a3a;
+  color: #cfe3c4;
+}
+.speech-out[hidden] { display: none; }
+
 .obs-label {
   font-family: 'Courier New', monospace;
   font-size: 10px;

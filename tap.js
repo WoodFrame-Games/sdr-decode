@@ -1,9 +1,9 @@
 'use strict';
 
 /* Runs inside the proxied WebSDR page (injected by relay.js).
-   Taps the receiver's audio graph into a ScriptProcessor and forwards PCM
-   to our page, while routing the real output through a zero gain so nothing
-   is audible on the desktop. */
+   Taps the receiver's audio graph into a ScriptProcessor and forwards PCM to
+   our page. The real output goes through a gain node that our page controls,
+   so the receiver is audible by default and can be muted from the UI. */
 
 (function () {
   if (window.__sdrTapInstalled) return;
@@ -12,7 +12,7 @@
   if (!window.AudioNode || !(window.AudioContext || window.webkitAudioContext)) return;
 
   var origConnect = AudioNode.prototype.connect;
-  var silentGain = null;
+  var outGain = null;
   var procNode = null;
   var wiring = false;
 
@@ -20,8 +20,8 @@
     if (procNode) return;
     wiring = true;
 
-    silentGain = ctx.createGain();
-    silentGain.gain.value = 1;          // audible by default; the page can mute it
+    outGain = ctx.createGain();
+    outGain.gain.value = 1;             /* audible by default; the page mutes */
 
     procNode = ctx.createScriptProcessor(4096, 1, 1);
     procNode.onaudioprocess = function (e) {
@@ -31,24 +31,24 @@
       } catch (err) { /* parent gone */ }
     };
 
-    origConnect.call(procNode, silentGain);
-    origConnect.call(silentGain, destNode);
+    origConnect.call(procNode, outGain);
+    origConnect.call(outGain, destNode);
 
     wiring = false;
-    window.__sdrTap = { silent: silentGain, proc: procNode };
+    window.__sdrTap = { silent: outGain, proc: procNode };
 
     window.addEventListener('message', function (ev) {
       var d = ev.data;
       if (!d || d.type !== 'sdr-audio') return;
-      silentGain.gain.value = d.on ? 1 : 0;
+      outGain.gain.value = d.on ? 1 : 0;
     });
   }
 
   AudioNode.prototype.connect = function (dest) {
     if (!wiring && dest instanceof AudioDestinationNode) {
       ensureTap(dest, this.context);
-      origConnect.call(this, procNode);      // tap the audio
-      return origConnect.call(this, silentGain);  // keep graph running, silent
+      origConnect.call(this, procNode);   /* tap for decoding */
+      return origConnect.call(this, outGain);  /* audible path, gain set by the page */
     }
     return origConnect.apply(this, arguments);
   };
