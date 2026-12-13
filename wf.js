@@ -16,13 +16,13 @@
 (function (root) {
 
   const DATA = 1024;         /* bins per row from the receiver */
-  const RW = 2048;           /* canvas width: 2 render pixels per bin */
+  const RW = 3072;           /* canvas width: 2 render pixels per bin */
   const H = 200;
   const AXIS = 44;
   const AXIS_W = 1024;
   const MARK_Y = 15;         /* marker strip top, as in the receiver's scale */
   const MARK_H = 18;
-  const DT = 100;            /* ms per waterfall row */
+  const DT = 40;             /* ms per waterfall row */
   const FG_FRESH = 400;      /* how old a foreground row may be for "now" */
 
   const BANDS = [
@@ -555,9 +555,24 @@
     if (!running) return;
     if (sourceType === 'kiwi') {
       if (zoom === want.zoom && param === want.cf) return;
-      want = { zoom, cf: param };
     } else {
       if (zoom === want.zoom && param === want.start) return;
+    }
+
+    /* zooming in should reveal fresh detail, not stretch the old, coarser rows */
+    if (zoom > want.zoom) {
+      bgRows.length = 0;
+      fgRows.length = 0;
+      rows = 0;
+      if (g) {
+        g.fillStyle = '#0b0805';
+        g.fillRect(0, 0, RW, H);
+      }
+    }
+
+    if (sourceType === 'kiwi') {
+      want = { zoom, cf: param };
+    } else {
       want = { zoom, start: param };
     }
     if (sendTimer) clearTimeout(sendTimer);

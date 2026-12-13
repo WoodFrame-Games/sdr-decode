@@ -474,7 +474,7 @@ function handleWfUpgrade(req, socket) {
     if (!upstreamReady || closed) return;
     try {
       upstream.write(wsFrameMasked(Buffer.from(
-        'GET /~~waterparam?zoom=' + view.zoom + '&start=' + view.start
+        'GET /~~waterparam?zoom=' + view.zoom + '&start=' + view.start + '&slow=1'
       ), 1));
     } catch (e) { /* socket gone */ }
   }
