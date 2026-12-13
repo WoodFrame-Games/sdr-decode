@@ -64,6 +64,8 @@
   let kiwiHost = 'kiwisdr.birdsnest.name';
   let kiwiPort = 8073;
   let kiwiMeta = { zoom: 0, cf: 10000, bandwidth: 30000 };
+  let kiwiDmin = -110;
+  let kiwiDmax = -30;
   const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null };
   let kiwiTries = 0;
   let running = false;
@@ -169,7 +171,9 @@
         band: 0, zoom, cf: center, maxzoom: 14, samplerate: kiwiMeta.bandwidth,
         center, span, freq: raw, raw,
         mode: root.IQ && root.IQ.mode ? root.IQ.mode.toUpperCase() : mode,
-        lo: -6, hi: 6, base: null,
+        lo: root.IQ && root.IQ.running ? root.IQ.lo : -5,
+        hi: root.IQ && root.IQ.running ? root.IQ.hi : 5,
+        base: null,
       };
     }
     return {
@@ -210,8 +214,8 @@
         freq: raw,
         raw,
         mode: root.IQ && root.IQ.mode ? root.IQ.mode.toUpperCase() : mode,
-        lo: -6,
-        hi: 6,
+        lo: root.IQ && root.IQ.running ? root.IQ.lo : -5,
+        hi: root.IQ && root.IQ.running ? root.IQ.hi : 5,
         base: null,
       };
     }
@@ -448,15 +452,13 @@
     ga.fillStyle = '#ffff00';
     ga.fillRect(Math.round(passLeft), MARK_Y + 2, width, 1);
 
-    if (sourceType !== 'kiwi') {
-      if (hoverEdge === 'lo' && imgLowerHover) ga.drawImage(imgLowerHover, Math.round(passLeft) - imgLowerHover.width, MARK_Y);
-      else if (imgLower) ga.drawImage(imgLower, Math.round(passLeft) - imgLower.width, MARK_Y);
-      else grip(ga, passLeft, -1);
+    if (hoverEdge === 'lo' && imgLowerHover) ga.drawImage(imgLowerHover, Math.round(passLeft) - imgLowerHover.width, MARK_Y);
+    else if (imgLower) ga.drawImage(imgLower, Math.round(passLeft) - imgLower.width, MARK_Y);
+    else grip(ga, passLeft, -1);
 
-      if (hoverEdge === 'hi' && imgUpperHover) ga.drawImage(imgUpperHover, Math.round(passRight), MARK_Y);
-      else if (imgUpper) ga.drawImage(imgUpper, Math.round(passRight), MARK_Y);
-      else grip(ga, passRight, 1);
-    }
+    if (hoverEdge === 'hi' && imgUpperHover) ga.drawImage(imgUpperHover, Math.round(passRight), MARK_Y);
+    else if (imgUpper) ga.drawImage(imgUpper, Math.round(passRight), MARK_Y);
+    else grip(ga, passRight, 1);
 
     if (imgCarrier) {
       ga.drawImage(imgCarrier, Math.round(cx), MARK_Y);
@@ -496,14 +498,9 @@
 
   function tune(freq) {
     if (sourceType === 'kiwi') {
+      /* move only the tuning marker; the waterfall window stays put */
       if (root.IQ) root.IQ.setFreq(freq);
-      /* the IQ window is centred on the tuned frequency */
-      if (running) {
-        want = { zoom: want.zoom, cf: freq };
-        sendView();
-        scheduleRedraw();
-        syncReadout();
-      }
+      syncReadout();
       return;
     }
     try {
@@ -520,6 +517,11 @@
 
   /* filter edges are offsets from the carrier, in kHz */
   function setFilter(lo, hi) {
+    if (sourceType === 'kiwi') {
+      if (root.IQ) root.IQ.setBand(lo, hi);
+      drawAxis(state());
+      return;
+    }
     try {
       const w = receiver();
       if (!w) return;
@@ -746,11 +748,23 @@
         const st = state();
         if (!st) { kiwiDebug.err = 'no state'; return; }
 
-        /* Kiwi rows are dBm bytes; map them to the palette range */
+        /* Kiwi rows are dBm bytes; auto-contrast them like the WebSDR rows */
+        const db = new Float32Array(DATA);
+        for (let i = 0; i < DATA; i++) db[i] = raw[i] - 255;
+        const pick = [];
+        for (let i = 0; i < DATA; i += 8) pick.push(db[i]);
+        pick.sort((a, b) => a - b);
+        const p5 = pick[Math.floor(pick.length * 0.05)];
+        const p95 = pick[Math.floor(pick.length * 0.95)];
+        if (p95 - p5 > 6) {
+          kiwiDmin += (p5 - kiwiDmin) * 0.2;
+          kiwiDmax += (p95 - kiwiDmax) * 0.2;
+        }
+        const range = Math.max(10, kiwiDmax - kiwiDmin);
+
         const b = new Uint8Array(DATA);
         for (let i = 0; i < DATA; i++) {
-          const dbm = raw[i] - 255;
-          let v = Math.round((dbm + 120) / 90 * 255);
+          let v = Math.round((db[i] - kiwiDmin) / range * 255);
           b[i] = v < 0 ? 0 : v > 255 ? 255 : v;
         }
         bgRows.push({
@@ -800,6 +814,8 @@
     if (same && !force) return;
 
     closeStreams();
+    drag = null;
+    axisDrag = null;
     bgRows.length = 0;
     fgRows.length = 0;
     rows = 0;
@@ -853,7 +869,6 @@
 
     /* markers only respond inside their 18px strip */
     if (y < MARK_Y || y > MARK_Y + MARK_H) return 'tune';
-    if (sourceType === 'kiwi') return 'bar';
 
     const ppk = st.span / AXIS_W;
     const startPx = Math.round(st.lo / ppk);
@@ -1122,6 +1137,8 @@
       axis.addEventListener('pointermove', onAxisMove);
       axis.addEventListener('pointerup', () => { axisDrag = null; });
       axis.addEventListener('pointercancel', () => { axisDrag = null; });
+      root.addEventListener('pointerup', () => { drag = null; axisDrag = null; });
+      root.addEventListener('pointercancel', () => { drag = null; axisDrag = null; });
       axis.addEventListener('pointermove', (e) => { if (!axisDrag) onAxisHover(e); });
       axis.addEventListener('pointerleave', onAxisLeave);
       axis.addEventListener('wheel', onAxisWheel, { passive: false });
@@ -1176,6 +1193,7 @@
     get layers() { return { bg: bgRows.length, fg: fgRows.length }; },
     get renderMs() { return +lastRenderMs.toFixed(1); },
     get debug() { return Object.assign({}, kiwiDebug, { source: sourceType }); },
+    get axisDebug() { return axisDrag ? { span: axisDrag.span, width: axisDrag.width, hit: axisDrag.hit, raw0: axisDrag.raw0 } : null; },
   };
 
 })(typeof window !== 'undefined' ? window : globalThis);

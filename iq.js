@@ -22,6 +22,8 @@
   let freq = 10000;               /* kHz, centre of the IQ window */
   let sampleRate = 12000;
   let mode = 'am';
+  let bandLo = -5;
+  let bandHi = 5;
 
   let canvas = null;
   let axis = null;
@@ -119,24 +121,30 @@
 
   function demod(iq, count) {
     const out = new Float32Array(count);
-    const alphaLp = 1 - Math.exp(-2 * Math.PI * (mode === 'cw' ? 700 : 3000) / sampleRate);
-    const w = 2 * Math.PI * PITCH / sampleRate;
+    const width = Math.max(0.15, (bandHi - bandLo));
+    const center = (bandLo + bandHi) / 2;
+    const alphaLp = 1 - Math.exp(-2 * Math.PI * (width / 2) * 1000 / sampleRate);
+    const w = 2 * Math.PI * center * 1000 / sampleRate;
+    const cw = 2 * Math.PI * PITCH / sampleRate;
 
     for (let i = 0; i < count; i++) {
-      const I = iq[i * 2];
-      const Q = iq[i * 2 + 1];
+      let I = iq[i * 2];
+      let Q = iq[i * 2 + 1];
       let x;
 
       if (mode === 'am') {
         x = Math.sqrt(I * I + Q * Q);
-      } else if (mode === 'usb') {
-        x = I;
-      } else if (mode === 'lsb') {
-        x = Q;
       } else {
-        x = I * Math.cos(cwPhase) + Q * Math.sin(cwPhase);
-        cwPhase -= w;
-        if (cwPhase < -Math.PI * 2) cwPhase += Math.PI * 2;
+        /* shift the passband centre to 0 Hz, then take the real part */
+        const c = Math.cos(w * i);
+        const s = Math.sin(w * i);
+        const I2 = I * c + Q * s;
+        const Q2 = Q * c - I * s;
+        if (mode === 'cw') {
+          x = I2 * Math.cos(cw * i) + Q2 * Math.sin(cw * i);
+        } else {
+          x = I2;
+        }
       }
 
       /* dc block, then a one-pole low pass */
@@ -409,7 +417,7 @@
         drawAxis();
         setupInput();
       }
-      if (modeEl) modeEl.addEventListener('change', () => { mode = modeEl.value; drawAxis(); });
+      if (modeEl) modeEl.addEventListener('change', () => { setMode(modeEl.value); drawAxis(); });
       inited = true;
     }
 
@@ -418,9 +426,17 @@
       host = parts[0];
       port = Number(parts[1]) || 8073;
     }
-    if (modeEl) mode = modeEl.value;
+    if (modeEl) setMode(modeEl.value);
     updateReadout();
     connect();
+  }
+
+  function setMode(m) {
+    mode = m;
+    const defs = { am: [-5, 5], usb: [0.3, 3], lsb: [-3, -0.3], cw: [-0.8, -0.2] };
+    const d = defs[m] || defs.am;
+    bandLo = d[0];
+    bandHi = d[1];
   }
 
   root.IQ = {
@@ -431,9 +447,18 @@
       muted = !!on;
       if (gainNode) gainNode.gain.value = muted ? 0 : 1;
     },
-    setMode(m) { mode = m; drawAxis(); },
+    setMode,
+    setBand(lo, hi) {
+      const l = Math.max(-10, Math.min(10, lo));
+      const h = Math.max(-10, Math.min(10, hi));
+      if (h - l < 0.15) return;
+      bandLo = l;
+      bandHi = h;
+    },
     setFreq,
     get freq() { return freq; },
+    get lo() { return bandLo; },
+    get hi() { return bandHi; },
     get rate() { return ctx ? ctx.sampleRate : 48000; },
     get mode() { return mode; },
     get host() { return host; },

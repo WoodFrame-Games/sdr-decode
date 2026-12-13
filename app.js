@@ -1098,7 +1098,7 @@ function setSource(next, force) {
 
   const hostEl = document.getElementById('iqHost');
   const parts = hostEl && hostEl.value ? hostEl.value.trim().split(':') : [];
-  const kiwi = { host: parts[0] || '178.85.231.175', port: Number(parts[1]) || 8073 };
+  const kiwi = { host: parts[0] || 'kiwisdr.serveftp.com', port: Number(parts[1]) || 8073 };
 
   if (source === 'kiwi') {
     try { sdrFrame.contentWindow.postMessage({ type: 'sdr-audio', on: false }, '*'); } catch (e) { /* ignore */ }
@@ -1126,7 +1126,7 @@ if (iqConnect) {
     if (window.WF) {
       const hostEl = document.getElementById('iqHost');
       const parts = hostEl && hostEl.value ? hostEl.value.trim().split(':') : [];
-      WF.setSource('kiwi', { host: parts[0] || '178.85.231.175', port: Number(parts[1]) || 8073 }, true);
+      WF.setSource('kiwi', { host: parts[0] || 'kiwisdr.serveftp.com', port: Number(parts[1]) || 8073 }, true);
     }
   });
 }

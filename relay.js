@@ -560,7 +560,7 @@ function handleWfUpgrade(req, socket) {
 
 /* ---------- KiwiSDR IQ ---------- */
 
-const KIWI_DEFAULT_HOST = process.env.KIWI_HOST || '178.85.231.175';
+const KIWI_DEFAULT_HOST = process.env.KIWI_HOST || 'kiwisdr.serveftp.com';
 const KIWI_DEFAULT_PORT = Number(process.env.KIWI_PORT || 8073);
 const kiwiResolved = new Map();
 
