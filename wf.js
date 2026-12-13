@@ -75,7 +75,6 @@
   let tickTimer = null;
   let lastAppendedData = 0;
 
-  let imgCarrier = null;
   let imgLower = null;
   let imgUpper = null;
   let lastRenderMs = 0;
@@ -368,7 +367,7 @@
     const left = Math.min(xl, xh);
     const right = Math.max(xl, xh);
 
-    if (right >= 0 && left <= AXIS_W && right - left >= 0.5) {
+    if (right >= 0 && left <= AXIS_W) {
       ga.fillStyle = '#ffff00';
       ga.fillRect(left, 2, Math.max(1, right - left), 1);
       if (imgLower) ga.drawImage(imgLower, Math.round(left) - imgLower.width, 0);
@@ -377,15 +376,25 @@
       else grip(ga, right, 1);
     }
 
-    const xa = Math.round(xOf(st.raw));
-    if (xa >= -3 && xa <= AXIS_W + 3) {
-      if (imgCarrier) {
-        ga.drawImage(imgCarrier, xa, 0);
-      } else {
-        ga.fillStyle = '#ffff00';
-        ga.fillRect(xa, 0, 1, STRIP);
-      }
-    }
+    /* the carrier never disappears: outside the window it stays pinned to the
+       nearest edge, and a small arrow makes it easy to grab */
+    let xa = xOf(st.raw);
+    const outside = xa < 0 || xa > AXIS_W;
+    xa = Math.max(3, Math.min(AXIS_W - 3, xa));
+    const xi = Math.round(xa);
+
+    ga.fillStyle = '#ffff00';
+    ga.fillRect(xi, 0, outside ? 2 : 1, STRIP);
+
+    ga.beginPath();
+    ga.moveTo(xi - 5, 10);
+    ga.lineTo(xi + 5, 10);
+    ga.lineTo(xi, 3);
+    ga.closePath();
+    ga.fill();
+    ga.strokeStyle = 'rgba(30, 14, 4, .8)';
+    ga.lineWidth = 1;
+    ga.stroke();
   }
 
   function grip(ctx, x, dir) {
@@ -766,7 +775,6 @@
       img.onload = () => { set(img); syncReadout(); };
       img.src = src;
     };
-    loadImg('/sdr/carrier.png', (i) => { imgCarrier = i; });
     loadImg('/sdr/edgelower.png', (i) => { imgLower = i; });
     loadImg('/sdr/edgeupper.png', (i) => { imgUpper = i; });
 
