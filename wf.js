@@ -361,24 +361,20 @@
     }
 
     /* markers: yellow passband line, yellow carrier line, edge arrows */
-    const xOf = (f) => ((f - lo) / st.span) * AXIS_W;
-    const xl = xOf(st.raw + st.lo);
-    const xh = xOf(st.raw + st.hi);
-    const left = Math.min(xl, xh);
-    const right = Math.max(xl, xh);
+    const m = handles(st);
 
-    if (right >= 0 && left <= AXIS_W) {
+    if (m.right >= 0 && m.left <= AXIS_W) {
       ga.fillStyle = '#ffff00';
-      ga.fillRect(left, 2, Math.max(1, right - left), 1);
-      if (imgLower) ga.drawImage(imgLower, Math.round(left) - imgLower.width, 0);
-      else grip(ga, left, -1);
-      if (imgUpper) ga.drawImage(imgUpper, Math.round(right), 0);
-      else grip(ga, right, 1);
+      ga.fillRect(m.left, 2, Math.max(1, m.right - m.left), 1);
+      if (imgLower) ga.drawImage(imgLower, Math.round(m.hl) - imgLower.width, 0);
+      else grip(ga, m.hl, -1);
+      if (imgUpper) ga.drawImage(imgUpper, Math.round(m.hr), 0);
+      else grip(ga, m.hr, 1);
     }
 
     /* the carrier never disappears: outside the window it stays pinned to the
        nearest edge, and a small arrow makes it easy to grab */
-    let xa = xOf(st.raw);
+    let xa = m.xOf(st.raw);
     const outside = xa < 0 || xa > AXIS_W;
     xa = Math.max(3, Math.min(AXIS_W - 3, xa));
     const xi = Math.round(xa);
@@ -395,6 +391,26 @@
     ga.strokeStyle = 'rgba(30, 14, 4, .8)';
     ga.lineWidth = 1;
     ga.stroke();
+  }
+
+  /* passband geometry plus grab positions; a narrow band still gets two
+     handles far enough apart to pull */
+  function handles(st) {
+    const xOf = (f) => ((f - (st.center - st.span / 2)) / st.span) * AXIS_W;
+    const xl = xOf(st.raw + st.lo);
+    const xh = xOf(st.raw + st.hi);
+    const left = Math.min(xl, xh);
+    const right = Math.max(xl, xh);
+    const cx = (left + right) / 2;
+    const wide = right - left >= 14;
+    return {
+      xOf,
+      left,
+      right,
+      cx,
+      hl: wide ? left : cx - 10,
+      hr: wide ? right : cx + 10,
+    };
   }
 
   function grip(ctx, x, dir) {
@@ -443,8 +459,8 @@
     try {
       const w = receiver();
       if (!w) return;
-      const width = hi - lo;
-      if (width < 0.02 || width > 40) return;
+      if (hi - lo < 0.05) return;
+      if (hi - lo > 30) hi = lo + 30;
       if (typeof w.updbw === 'function') {
         w.lo = lo;
         w.hi = hi;
@@ -614,17 +630,13 @@
     const st = state();
     if (!st || !axis) return 'tune';
     const x = axisX(clientX);
-    const xa = xOfFreq(st.raw, st);
-    const xl = xOfFreq(st.raw + st.lo, st);
-    const xh = xOfFreq(st.raw + st.hi, st);
-    const left = Math.min(xl, xh);
-    const right = Math.max(xl, xh);
-    if (right - left >= 12) {
-      if (Math.abs(x - left) <= 7) return 'lo';
-      if (Math.abs(x - right) <= 7) return 'hi';
-      if (x > left && x < right) return 'bar';
-    }
-    if (Math.abs(x - xa) <= 8) return 'bar';
+    const m = handles(st);
+    const xa = m.xOf(st.raw);
+
+    if (Math.abs(x - xa) <= 6) return 'bar';
+    if (Math.abs(x - m.hl) <= 7) return 'lo';
+    if (Math.abs(x - m.hr) <= 7) return 'hi';
+    if (x > m.hl && x < m.hr) return 'bar';
     return 'tune';
   }
 
@@ -731,16 +743,19 @@
     const dx = e.clientX - axisDrag.startX;
     if (axisDrag.hit === 'tune') tune(freqAtX(e.clientX, axis));
     else if (axisDrag.hit === 'bar') tune(axisDrag.raw0 + dx * pp);
-    else if (axisDrag.hit === 'lo') setFilter(axisDrag.lo0 + dx * pp, axisDrag.hi0);
-    else setFilter(axisDrag.lo0, axisDrag.hi0 + dx * pp);
+    else if (axisDrag.hit === 'lo') {
+      setFilter(Math.min(axisDrag.lo0 + dx * pp, axisDrag.hi0 - 0.05), axisDrag.hi0);
+    } else {
+      setFilter(axisDrag.lo0, Math.max(axisDrag.hi0 + dx * pp, axisDrag.lo0 + 0.05));
+    }
     syncReadout();
   }
 
   function onAxisHover(e) {
-    if (!axisDrag) return;
+    if (axisDrag) return;
     const hit = axisHit(e.clientX);
     axis.style.cursor = hit === 'lo' || hit === 'hi' ? 'ew-resize'
-      : hit === 'bar' ? 'move' : 'crosshair';
+      : hit === 'bar' ? 'move' : 'default';
   }
 
   function onAxisWheel(e) {
