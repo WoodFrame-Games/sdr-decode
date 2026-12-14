@@ -829,10 +829,21 @@ function handleKiwiWfUpgrade(req, socket) {
       }
       if (tag !== 'W/F' || p.length < 16 + 32) return;
 
+      /* header: id4, x_bin_server, flags(zoom low 16), seq — the server may
+         clamp zoom (ZOOM_CAP) and start, so pass what it actually used */
+      const xbin = p.readUInt32LE(4);
+      const flags = p.readUInt32LE(8);
+      const zoom = flags & 0xffff;
       const row = p.subarray(16, 16 + 1024);
       if (row.length !== 1024) return;
+
+      const out = Buffer.alloc(8 + 1024);
+      out.writeUInt32LE(xbin, 0);
+      out.writeUInt16LE(zoom, 4);
+      out.writeUInt16LE(flags >>> 16, 6);
+      row.copy(out, 8);
       if (!closed) {
-        try { socket.write(wsFrame(row, 2)); } catch (e) { closed = true; }
+        try { socket.write(wsFrame(out, 2)); } catch (e) { closed = true; }
       }
     };
 

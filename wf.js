@@ -883,11 +883,20 @@
 
       try {
         const raw = new Uint8Array(e.data);
-        if (raw.length !== DATA) { kiwiDebug.err = 'len ' + raw.length; return; }
+        if (raw.length !== DATA + 8) { kiwiDebug.err = 'len ' + raw.length; return; }
+
+        /* actual geometry from the server's own frame header */
+        const xbin = raw[0] | (raw[1] << 8) | (raw[2] << 16) | (raw[3] << 24);
+        const zoom = raw[4] | (raw[5] << 8);
+        const bw = kiwiMeta.bandwidth || 30000;
+        const unit = bw / (DATA * 16384);          /* kHz per x_bin step */
+        const span = bw / Math.pow(2, zoom);
+        const lo = xbin * unit;
+        const data = raw.subarray(8);
 
         /* Kiwi rows are dBm bytes; auto-contrast them like the WebSDR rows */
         const db = new Float32Array(DATA);
-        for (let i = 0; i < DATA; i++) db[i] = raw[i] - 255;
+        for (let i = 0; i < DATA; i++) db[i] = data[i] - 255;
         const pick = [];
         for (let i = 0; i < DATA; i += 8) pick.push(db[i]);
         pick.sort((a, b) => a - b);
@@ -905,21 +914,31 @@
           b[i] = v < 0 ? 0 : v > 255 ? 255 : v;
         }
 
-        const s = strips[kiwiTarget];
         if (kiwiMode === 'view') {
-          if (kiwiViewWindow) {
-            fgRows.push({
-              t: Date.now(),
-              b,
-              lo: kiwiViewWindow.lo,
-              span: kiwiViewWindow.span,
-            });
-            if (fgRows.length > MAX_ROWS) fgRows.shift();
+          /* ignore rows that still belong to a strip or an old window */
+          const rowCenter = lo + span / 2;
+          const exp = kiwiViewWindow;
+          const accept = !exp ||
+            (span >= exp.span * 0.5 &&
+             Math.abs(rowCenter - (exp.lo + exp.span / 2)) <= Math.max(exp.span, span));
+          if (!accept) return;
+
+          /* the server may cap the zoom (ZOOM_CAP=11 on shared waterfalls) */
+          if (zoom !== Math.round(want.zoom)) {
+            want = { zoom, cf: rowCenter };
+            syncReadout();
           }
-        } else if (s) {
-          s.rows.push({ t: Date.now(), b, lo: s.lo, span: s.span });
+          fgRows.push({ t: Date.now(), b, lo, span });
+          if (fgRows.length > MAX_ROWS) fgRows.shift();
+        } else if (strips.length) {
+          const s0 = strips[0];
+          let idx = Math.floor(((lo + span / 2) - s0.lo) / s0.span);
+          idx = Math.max(0, Math.min(strips.length - 1, idx));
+          const s = strips[idx];
+          s.rows.push({ t: Date.now(), b, lo, span });
           if (s.rows.length > 300) s.rows.shift();
         }
+
         kiwiDebug.rows++;
         kiwiTries = 0;
       } catch (err) { kiwiDebug.err = String(err); }
