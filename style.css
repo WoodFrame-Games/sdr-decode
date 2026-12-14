@@ -107,6 +107,9 @@ body {
 .dec-head .src-switch { flex: none; }
 .dec-head .src-btn { font-size: 10px; padding: 4px 9px; }
 
+.sound-btn { border: 1px solid #3a2c1c; border-radius: 4px; flex: none; }
+.sound-btn.off { opacity: .45; }
+
 .iq-panel[hidden] { display: none; }
 
 .dec-body {

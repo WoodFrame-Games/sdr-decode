@@ -379,7 +379,7 @@ clearBtn.addEventListener('click', () => {
 });
 
 decToggle.addEventListener('click', (e) => {
-  if (e.target.closest('.src-switch')) return;
+  if (e.target.closest('button')) return;
   const closed = decBody.hidden;
   decBody.hidden = !closed;
   decArrow.textContent = closed ? '▾' : '▸';
@@ -974,12 +974,25 @@ function sendSdrAudio() {
   } catch (e) { /* no sdr */ }
 }
 
-sdrSoundBtn.addEventListener('click', () => {
-  sdrSoundOn = !sdrSoundOn;
-  sdrSoundBtn.classList.toggle('off', !sdrSoundOn);
-  if (source === 'kiwi' && window.IQ) IQ.setMute(!sdrSoundOn);
+sdrSoundBtn.addEventListener('click', () => setSound(!sdrSoundOn));
+
+const muteBtn = document.getElementById('muteBtn');
+
+function setSound(on) {
+  sdrSoundOn = on;
+  sdrSoundBtn.classList.toggle('off', !on);
+  if (muteBtn) {
+    muteBtn.textContent = on ? 'SOUND' : 'MUTE';
+    muteBtn.classList.toggle('off', !on);
+  }
+  if (source === 'kiwi' && window.IQ) IQ.setMute(!on);
   else sendSdrAudio();
-});
+}
+
+if (muteBtn) {
+  muteBtn.addEventListener('click', () => setSound(!sdrSoundOn));
+  muteBtn.textContent = sdrSoundOn ? 'SOUND' : 'MUTE';
+}
 
 let tappedStartButton = false;
 let wfStarted = false;
