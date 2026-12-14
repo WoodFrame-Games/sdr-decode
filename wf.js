@@ -929,7 +929,6 @@
                 sock.send(JSON.stringify({ zoom: s.zoom, cf: s.cf }));
               }
             }
-            scheduleRedraw();
             syncReadout();
           }
         } catch (err) { kiwiDebug.err = String(err); }
@@ -1446,19 +1445,8 @@
       if (leftBtn) leftBtn.addEventListener('click', () => panBy(-1));
       if (rightBtn) rightBtn.addEventListener('click', () => panBy(1));
 
-      /* live detailed rows from the IQ FFT, centred on the tuned frequency */
-      root.addEventListener('kiwi-iqrow', (e) => {
-        if (sourceType !== 'kiwi') return;
-        const d = e.detail;
-        fgRows.push({
-          t: Date.now(),
-          b: Uint8Array.from(d.b),
-          lo: d.freq - d.span / 2,
-          span: d.span,
-        });
-        if (fgRows.length > MAX_ROWS) fgRows.shift();
-      });
-
+      /* live detailed rows from the IQ FFT are used for audio/decoders only:
+         mixing their dB scale into the W/F waterfall causes visible seams */
       inited = true;
     }
 
