@@ -338,16 +338,26 @@
     return Math.max(0.15, Math.pow(ratio, -0.7));
   }
 
+  /* value of one stored row at frequency f, in palette units */
+  function entryValue(e, f, viewSpan) {
+    let v = sampleCubic(e, ((f - e.lo) / e.span) * DATA - 0.5);
+    if (e.db) {
+      const range = Math.max(10, kiwiDmax - kiwiDmin);
+      v = (v - kiwiDmin) / range * 255;
+    }
+    return v * rowDim(e, viewSpan);
+  }
+
   /* value for frequency f at time t: foreground detail, then mosaic, then overview */
   function valueAt(t, f, freshFg, viewSpan) {
     const fg = rowAt(fgRows, t);
     if (fg && covers(fg, f) && (!freshFg || t - fg.t <= FG_FRESH)) {
-      return sampleRow(fg, f) * rowDim(fg, viewSpan);
+      return entryValue(fg, f, viewSpan);
     }
     const fine = stripPick(t, f);
-    if (fine) return sampleRow(fine, f) * rowDim(fine, viewSpan);
+    if (fine) return entryValue(fine, f, viewSpan);
     const bg = rowAt(bgRows, t);
-    if (bg && covers(bg, f)) return sampleRow(bg, f) * rowDim(bg, viewSpan);
+    if (bg && covers(bg, f)) return entryValue(bg, f, viewSpan);
     return 0;
   }
 
@@ -391,14 +401,14 @@
           const f = lo + ((x + 0.5) / RW) * st.span;
           let v = 0;
           if (fg && f >= fgLo && f <= fgLo + fgSpan) {
-            v = sampleCubic(fg, ((f - fgLo) / fgSpan) * DATA - 0.5) * rowDim(fg, st.span);
+            v = entryValue(fg, f, st.span);
           } else {
             const idx = Math.floor((f - bandLo) / stripSpan);
             const fine = idx >= 0 && idx < strips.length ? refs[idx] : null;
             if (fine && covers(fine, f)) {
-              v = sampleCubic(fine, ((f - fine.lo) / fine.span) * DATA - 0.5) * rowDim(fine, st.span);
+              v = entryValue(fine, f, st.span);
             } else if (bg && f >= bgLo && f <= bgLo + bgSpan) {
-              v = sampleCubic(bg, ((f - bgLo) / bgSpan) * DATA - 0.5) * rowDim(bg, st.span);
+              v = entryValue(bg, f, st.span);
             }
           }
           px[dst + x] = lut[v < 0 ? 0 : v > 255 ? 255 : Math.round(v)];
@@ -956,11 +966,10 @@
         }
         const range = Math.max(10, kiwiDmax - kiwiDmin);
 
-        const b = new Uint8Array(DATA);
-        for (let i = 0; i < DATA; i++) {
-          let v = Math.round((db[i] - kiwiDmin) / range * 255);
-          b[i] = v < 0 ? 0 : v > 255 ? 255 : v;
-        }
+        /* store dBm, not pre-coloured bytes: the palette is applied at render
+           time so rows with different contrast never meet as a colour seam */
+        const b = db;
+        if (!(range > 0)) return;
 
         if (kiwiMode === 'view') {
           /* ignore rows from other zooms (strips, previous gestures) */
@@ -982,14 +991,14 @@
              Math.abs(rowCenter - (exp.lo + exp.span / 2)) <= Math.max(exp.span, span));
           if (!accept) return;
 
-          fgRows.push({ t: Date.now(), b, lo, span });
+          fgRows.push({ t: Date.now(), b, lo, span, db: true });
           if (fgRows.length > MAX_ROWS) fgRows.shift();
         } else if (strips.length) {
           const s0 = strips[0];
           let idx = Math.floor(((lo + span / 2) - s0.lo) / s0.span);
           idx = Math.max(0, Math.min(strips.length - 1, idx));
           const s = strips[idx];
-          s.rows.push({ t: Date.now(), b, lo, span });
+          s.rows.push({ t: Date.now(), b, lo, span, db: true });
           if (s.rows.length > 300) s.rows.shift();
         }
 
