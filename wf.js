@@ -72,8 +72,10 @@
   let kiwiViewWindow = null;
   let kiwiReqZoom = 0;
   let kiwiDmin = -110;
-  let kiwiDmax = -30;
-  const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null, lastZoom: null, lastSpan: null, lastLo: null };
+  let kiwiDmax = -10;
+  let kiwiCal = 0;
+  let kiwiLevels = false;
+  const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null, lastZoom: null, lastSpan: null, lastLo: null, mindb: null, maxdb: null, cal: null, levels: false };
   let kiwiTries = 0;
   let running = false;
   let ready = false;
@@ -92,6 +94,8 @@
   let anim = null;
   let curDT = DT;
   let lastDataAt = 0;
+  let seqPending = false;
+  let lastLineHash = 0;
 
   let lastRedraw = 0;
   let redrawTimer = null;
@@ -343,7 +347,7 @@
     let v = sampleCubic(e, ((f - e.lo) / e.span) * DATA - 0.5);
     if (e.db) {
       const range = Math.max(10, kiwiDmax - kiwiDmin);
-      v = (v - kiwiDmin) / range * 255;
+      v = (v + kiwiCal - kiwiDmin) / range * 255;
     }
     return v * rowDim(e, viewSpan);
   }
@@ -457,6 +461,46 @@
   }
 
   /* rows scroll at a fixed cadence whenever new data has arrived */
+  /* one display line from the newest rows, exactly like the Kiwi client:
+     every accepted row becomes the next line, no time remapping */
+  function seqLine() {
+    if (!g) return;
+
+    const st = state();
+    if (!st) return;
+    const lo = st.center - st.span / 2;
+    const fg = fgRows.length ? fgRows[fgRows.length - 1] : null;
+    const refs = strips.map((s) => (s.rows.length ? s.rows[s.rows.length - 1] : null));
+    const img = g.createImageData(RW, 1);
+    const px = new Uint32Array(img.data.buffer);
+
+    for (let x = 0; x < RW; x++) {
+      const f = lo + ((x + 0.5) / RW) * st.span;
+      let v = 0;
+      if (fg && covers(fg, f)) {
+        v = entryValue(fg, f, st.span);
+      } else {
+        const s0 = strips[0];
+        if (s0) {
+          const idx = Math.floor((f - s0.lo) / s0.span);
+          const row = idx >= 0 && idx < refs.length ? refs[idx] : null;
+          if (row && covers(row, f)) v = entryValue(row, f, st.span);
+        }
+      }
+      px[x] = lut[v < 0 ? 0 : v > 255 ? 255 : Math.round(v)];
+    }
+
+    /* do not scroll a line that is pixel-identical to the previous one */
+    let h = 2166136261;
+    for (let x = 0; x < RW; x += 2) h = ((h ^ px[x]) * 16777619) >>> 0;
+    if (h === lastLineHash) return;
+    lastLineHash = h;
+
+    g.drawImage(canvas, 0, 1, RW, H - 1, 0, 0, RW, H - 1);
+    g.putImageData(img, 0, H - 1);
+    rows++;
+  }
+
   function tick() {
     if (!running) return;
     let lastData = 0;
@@ -478,9 +522,14 @@
     if (lastData > lastAppendedData) {
       lastAppendedData = lastData;
       lastDataAt = Date.now();
-      scroll();
+      if (sourceType !== 'kiwi') scroll();
+      else seqPending = true;
     }
-    tickTimer = setTimeout(tick, Math.max(20, Math.min(DT, curDT / 2)));
+    if (sourceType === 'kiwi' && seqPending) {
+      seqPending = false;
+      seqLine();
+    }
+    tickTimer = setTimeout(tick, sourceType === 'kiwi' ? DT : Math.max(20, Math.min(DT, curDT / 2)));
   }
 
   /* explain a black panel instead of leaving it silently empty */
@@ -667,6 +716,7 @@
       sendTimer = null;
       sendView();
     }, 60);
+    lastLineHash = 0;
     if (sourceType === 'kiwi' && strips.length) kiwiRequestView();
     scheduleRedraw();
   }
@@ -917,6 +967,12 @@
       if (typeof e.data === 'string') {
         try {
           const m = JSON.parse(e.data);
+          if (m && m.type === 'levels') {
+            kiwiDebug.mindb = Number.isFinite(m.mindb) ? m.mindb : kiwiDebug.mindb;
+            kiwiDebug.maxdb = Number.isFinite(m.maxdb) ? m.maxdb : kiwiDebug.maxdb;
+            kiwiDebug.cal = Number.isFinite(m.cal) ? m.cal : kiwiDebug.cal;
+            return;
+          }
           if (m && m.type === 'wf') {
             kiwiDebug.meta++;
             kiwiTries = 0;
@@ -992,6 +1048,7 @@
 
           fgRows.push({ t: Date.now(), b, lo, span, db: true });
           if (fgRows.length > MAX_ROWS) fgRows.shift();
+          seqPending = true;
         } else if (strips.length) {
           const s0 = strips[0];
           let idx = Math.floor(((lo + span / 2) - s0.lo) / s0.span);
@@ -999,6 +1056,7 @@
           const s = strips[idx];
           s.rows.push({ t: Date.now(), b, lo, span, db: true });
           if (s.rows.length > 300) s.rows.shift();
+          seqPending = true;
         }
 
         kiwiDebug.rows++;
@@ -1113,6 +1171,7 @@
 
     running = true;
     lastDataAt = Date.now();
+    lastLineHash = 0;
     if (type === 'kiwi') {
       const f = root.IQ && root.IQ.running ? root.IQ.freq : 10000;
       want = { zoom: 0, cf: f };

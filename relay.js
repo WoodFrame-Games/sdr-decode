@@ -824,6 +824,17 @@ function handleKiwiWfUpgrade(req, socket) {
         const text = p.subarray(4).toString('latin1');
         const bw = /bandwidth=([0-9.]+)/.exec(text);
         if (bw) bandwidth = parseFloat(bw[1]) / 1000;
+        const mx = /(?:^| )maxdb=(-?\d+)/.exec(text);
+        const mn = /(?:^| )mindb=(-?\d+)/.exec(text);
+        const cal = /(?:^| )wf_cal=(-?\d+)/.exec(text);
+        if (mx || mn || cal) {
+          sendText(JSON.stringify({
+            type: 'levels',
+            maxdb: mx ? Number(mx[1]) : undefined,
+            mindb: mn ? Number(mn[1]) : undefined,
+            cal: cal ? Number(cal[1]) : undefined,
+          }));
+        }
         if (/sample_rate=|wf_setup/.test(text)) applySetup();
         return;
       }
