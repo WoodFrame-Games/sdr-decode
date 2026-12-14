@@ -91,6 +91,7 @@
   let inited = false;
   let anim = null;
   let curDT = DT;
+  let lastDataAt = 0;
 
   let lastRedraw = 0;
   let redrawTimer = null;
@@ -466,9 +467,25 @@
 
     if (lastData > lastAppendedData) {
       lastAppendedData = lastData;
+      lastDataAt = Date.now();
       scroll();
     }
     tickTimer = setTimeout(tick, Math.max(20, Math.min(DT, curDT / 2)));
+  }
+
+  /* explain a black panel instead of leaving it silently empty */
+  function drawNotice(text) {
+    if (!g || !canvas) return;
+    const cw = canvas.width;
+    const ch = canvas.height;
+    g.fillStyle = 'rgba(6, 5, 3, .72)';
+    g.fillRect(0, ch / 2 - 26, cw, 52);
+    g.fillStyle = '#cbb58c';
+    g.font = '600 22px "Courier New", monospace';
+    g.textAlign = 'center';
+    g.textBaseline = 'middle';
+    g.fillText(text, cw / 2, ch / 2);
+    g.textAlign = 'left';
   }
 
   function fmt(f) {
@@ -783,6 +800,10 @@
       }
     }
     syncReadout();
+    if (running && lastDataAt && Date.now() - lastDataAt > 5000) {
+      if (sourceType === 'kiwi') drawNotice('Kiwi: нет строк — CONNECT или другой хост');
+      else if (sourceType === 'websdr') drawNotice('WebSDR: нет строк');
+    }
     setTimeout(sync, 700);
   }
 
@@ -1083,6 +1104,7 @@
     g.fillRect(0, 0, RW, H);
 
     running = true;
+    lastDataAt = Date.now();
     if (type === 'kiwi') {
       const f = root.IQ && root.IQ.running ? root.IQ.freq : 10000;
       want = { zoom: 0, cf: f };
