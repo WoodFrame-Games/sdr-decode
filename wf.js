@@ -69,6 +69,7 @@
   let kiwiCycle = null;
   let kiwiMode = 'strips';     /* 'view' = refine the current window, 'strips' = mosaic */
   let kiwiViewTicks = 0;
+  let kiwiViewWindow = null;
   let kiwiDmin = -110;
   let kiwiDmax = -30;
   const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null };
@@ -785,8 +786,12 @@
   function kiwiSendViewCommand() {
     if (!kiwiSock || kiwiSock.readyState !== 1) return;
     const st = state();
+    if (!st) return;
     const zoom = Math.max(0, Math.min(14, Math.round(want.zoom)));
-    const cf = st ? st.center : want.cf;
+    const cf = st.center;
+    /* remember the exact window the receiver is asked for: rows must be stored
+       against it, not against a later gesture */
+    kiwiViewWindow = { lo: cf - st.span / 2, span: st.span };
     try { kiwiSock.send(JSON.stringify({ zoom, cf })); } catch (e) { /* ignore */ }
   }
 
@@ -805,6 +810,17 @@
     kiwiCycle = setInterval(() => {
       if (!running || sourceType !== 'kiwi' || !strips.length) return;
       if (!kiwiSock || kiwiSock.readyState !== 1) return;
+
+      const st = state();
+      const viewOnly = st && st.span <= 1000;   /* deeper zoom: mosaic cannot help */
+
+      if (viewOnly) {
+        if (kiwiMode !== 'view') {
+          kiwiMode = 'view';
+          kiwiSendViewCommand();
+        }
+        return;
+      }
 
       if (kiwiMode === 'view') {
         kiwiViewTicks--;
@@ -891,9 +907,13 @@
 
         const s = strips[kiwiTarget];
         if (kiwiMode === 'view') {
-          const st = state();
-          if (st) {
-            fgRows.push({ t: Date.now(), b, lo: st.center - st.span / 2, span: st.span });
+          if (kiwiViewWindow) {
+            fgRows.push({
+              t: Date.now(),
+              b,
+              lo: kiwiViewWindow.lo,
+              span: kiwiViewWindow.span,
+            });
             if (fgRows.length > MAX_ROWS) fgRows.shift();
           }
         } else if (s) {
