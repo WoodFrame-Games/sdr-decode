@@ -72,7 +72,7 @@
   let kiwiViewWindow = null;
   let kiwiDmin = -110;
   let kiwiDmax = -30;
-  const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null };
+  const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null, lastZoom: null, lastSpan: null, lastLo: null };
   let kiwiTries = 0;
   let running = false;
   let ready = false;
@@ -326,14 +326,25 @@
     return row && covers(row, f) ? row : null;
   }
 
+  /* a row captured at a much wider span is history, not detail:
+     dim it so a stretched picture does not pretend to be the zoomed one */
+  function rowDim(row, viewSpan) {
+    if (sourceType !== 'kiwi' || !row || !viewSpan) return 1;
+    const ratio = row.span / viewSpan;
+    if (ratio <= 1.5) return 1;
+    return Math.max(0.15, Math.pow(ratio, -0.7));
+  }
+
   /* value for frequency f at time t: foreground detail, then mosaic, then overview */
-  function valueAt(t, f, freshFg) {
+  function valueAt(t, f, freshFg, viewSpan) {
     const fg = rowAt(fgRows, t);
-    if (fg && covers(fg, f) && (!freshFg || t - fg.t <= FG_FRESH)) return sampleRow(fg, f);
+    if (fg && covers(fg, f) && (!freshFg || t - fg.t <= FG_FRESH)) {
+      return sampleRow(fg, f) * rowDim(fg, viewSpan);
+    }
     const fine = stripPick(t, f);
-    if (fine) return sampleRow(fine, f);
+    if (fine) return sampleRow(fine, f) * rowDim(fine, viewSpan);
     const bg = rowAt(bgRows, t);
-    if (bg && covers(bg, f)) return sampleRow(bg, f);
+    if (bg && covers(bg, f)) return sampleRow(bg, f) * rowDim(bg, viewSpan);
     return 0;
   }
 
@@ -377,14 +388,14 @@
           const f = lo + ((x + 0.5) / RW) * st.span;
           let v = 0;
           if (fg && f >= fgLo && f <= fgLo + fgSpan) {
-            v = sampleCubic(fg, ((f - fgLo) / fgSpan) * DATA - 0.5);
+            v = sampleCubic(fg, ((f - fgLo) / fgSpan) * DATA - 0.5) * rowDim(fg, st.span);
           } else {
             const idx = Math.floor((f - bandLo) / stripSpan);
             const fine = idx >= 0 && idx < strips.length ? refs[idx] : null;
             if (fine && covers(fine, f)) {
-              v = sampleCubic(fine, ((f - fine.lo) / fine.span) * DATA - 0.5);
+              v = sampleCubic(fine, ((f - fine.lo) / fine.span) * DATA - 0.5) * rowDim(fine, st.span);
             } else if (bg && f >= bgLo && f <= bgLo + bgSpan) {
-              v = sampleCubic(bg, ((f - bgLo) / bgSpan) * DATA - 0.5);
+              v = sampleCubic(bg, ((f - bgLo) / bgSpan) * DATA - 0.5) * rowDim(bg, st.span);
             }
           }
           px[dst + x] = lut[v < 0 ? 0 : v > 255 ? 255 : Math.round(v)];
@@ -425,7 +436,7 @@
     const px = new Uint32Array(img.data.buffer);
     for (let x = 0; x < RW; x++) {
       const f = lo + ((x + 0.5) / RW) * st.span;
-      const v = valueAt(now, f, true);
+      const v = valueAt(now, f, true, st.span);
       px[x] = lut[v < 0 ? 0 : v > 255 ? 255 : Math.round(v)];
     }
     g.putImageData(img, 0, H - 1);
@@ -893,6 +904,9 @@
         const span = bw / Math.pow(2, zoom);
         const lo = xbin * unit;
         const data = raw.subarray(8);
+        kiwiDebug.lastZoom = zoom;
+        kiwiDebug.lastSpan = span;
+        kiwiDebug.lastLo = lo;
 
         /* Kiwi rows are dBm bytes; auto-contrast them like the WebSDR rows */
         const db = new Float32Array(DATA);
@@ -1432,7 +1446,7 @@
     get view() { return { zoom: want.zoom, start: want.start, cf: want.cf, rows, source: sourceType, ws: !!(bgSock && fgSock) || !!kiwiSock }; },
     get layers() { return { bg: bgRows.length, fg: fgRows.length }; },
     get renderMs() { return +lastRenderMs.toFixed(1); },
-    get debug() { return Object.assign({}, kiwiDebug, { source: sourceType, strips: strips.length, stripRows: strips.reduce((n, s) => n + s.rows.length, 0) }); },
+    get debug() { return Object.assign({}, kiwiDebug, { source: sourceType, strips: strips.length, stripRows: strips.reduce((n, s) => n + s.rows.length, 0), fg: fgRows.length }); },
     get axisDebug() { return axisDrag ? { span: axisDrag.span, width: axisDrag.width, hit: axisDrag.hit, raw0: axisDrag.raw0 } : null; },
   };
 
