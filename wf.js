@@ -70,6 +70,7 @@
   let kiwiMode = 'strips';     /* 'view' = refine the current window, 'strips' = mosaic */
   let kiwiViewTicks = 0;
   let kiwiViewWindow = null;
+  let kiwiReqZoom = 0;
   let kiwiDmin = -110;
   let kiwiDmax = -30;
   const kiwiDebug = { state: 'none', rows: 0, meta: 0, err: null, lastZoom: null, lastSpan: null, lastLo: null };
@@ -89,6 +90,7 @@
   let sendTimer = null;
   let inited = false;
   let anim = null;
+  let curDT = DT;
 
   let lastRedraw = 0;
   let redrawTimer = null;
@@ -371,7 +373,7 @@
       const fgStart = fgRows.length ? fgRows[0].t : Infinity;
 
       for (let y = 0; y < H; y++) {
-        const t = now - (H - 1 - y) * DT;
+        const t = now - (H - 1 - y) * curDT;
         while (bi + 1 < bgRows.length && bgRows[bi + 1].t <= t) bi++;
         while (fi + 1 < fgRows.length && fgRows[fi + 1].t <= t) fi++;
         const bg = bgRows.length && t >= bgStart - DT * 3 ? bgRows[bi] : null;
@@ -452,11 +454,21 @@
     for (const s of strips) {
       if (s.rows.length) lastData = Math.max(lastData, s.rows[s.rows.length - 1].t);
     }
+
+    /* match the scroll step to the actual row rate so rows are not repeated */
+    if (sourceType === 'kiwi' && fgRows.length > 8) {
+      const n = Math.min(24, fgRows.length - 1);
+      const dt = (fgRows[fgRows.length - 1].t - fgRows[fgRows.length - 1 - n].t) / n;
+      if (dt > 10) curDT = Math.max(25, Math.min(130, dt));
+    } else {
+      curDT = DT;
+    }
+
     if (lastData > lastAppendedData) {
       lastAppendedData = lastData;
       scroll();
     }
-    tickTimer = setTimeout(tick, DT);
+    tickTimer = setTimeout(tick, Math.max(20, Math.min(DT, curDT / 2)));
   }
 
   function fmt(f) {
@@ -800,6 +812,7 @@
     if (!st) return;
     const zoom = Math.max(0, Math.min(14, Math.round(want.zoom)));
     const cf = st.center;
+    kiwiReqZoom = zoom;
     /* remember the exact window the receiver is asked for: rows must be stored
        against it, not against a later gesture */
     kiwiViewWindow = { lo: cf - st.span / 2, span: st.span };
@@ -823,7 +836,7 @@
       if (!kiwiSock || kiwiSock.readyState !== 1) return;
 
       const st = state();
-      const viewOnly = st && st.span <= 1000;   /* deeper zoom: mosaic cannot help */
+      const viewOnly = st && st.span <= 7500;   /* zoomed in: mosaic cannot help */
 
       if (viewOnly) {
         if (kiwiMode !== 'view') {
@@ -929,7 +942,18 @@
         }
 
         if (kiwiMode === 'view') {
-          /* ignore rows that still belong to a strip or an old window */
+          /* ignore rows from other zooms (strips, previous gestures) */
+          if (zoom !== kiwiReqZoom) {
+            /* only accept the server's own zoom cap, never a random older row */
+            if (zoom < kiwiReqZoom && zoom === 11 && kiwiReqZoom > 11) {
+              kiwiReqZoom = 11;
+              want = { zoom: 11, cf: lo + span / 2 };
+              syncReadout();
+            } else {
+              return;
+            }
+          }
+
           const rowCenter = lo + span / 2;
           const exp = kiwiViewWindow;
           const accept = !exp ||
@@ -937,11 +961,6 @@
              Math.abs(rowCenter - (exp.lo + exp.span / 2)) <= Math.max(exp.span, span));
           if (!accept) return;
 
-          /* the server may cap the zoom (ZOOM_CAP=11 on shared waterfalls) */
-          if (zoom !== Math.round(want.zoom)) {
-            want = { zoom, cf: rowCenter };
-            syncReadout();
-          }
           fgRows.push({ t: Date.now(), b, lo, span });
           if (fgRows.length > MAX_ROWS) fgRows.shift();
         } else if (strips.length) {
@@ -1446,7 +1465,36 @@
     get view() { return { zoom: want.zoom, start: want.start, cf: want.cf, rows, source: sourceType, ws: !!(bgSock && fgSock) || !!kiwiSock }; },
     get layers() { return { bg: bgRows.length, fg: fgRows.length }; },
     get renderMs() { return +lastRenderMs.toFixed(1); },
-    get debug() { return Object.assign({}, kiwiDebug, { source: sourceType, strips: strips.length, stripRows: strips.reduce((n, s) => n + s.rows.length, 0), fg: fgRows.length }); },
+    get debug() { return Object.assign({}, kiwiDebug, { source: sourceType, strips: strips.length, stripRows: strips.reduce((n, s) => n + s.rows.length, 0), fg: fgRows.length, dt: +curDT.toFixed(1) }); },
+    debugRow(y) {
+      const st = state();
+      if (!st) return null;
+      const t = Date.now() - (H - 1 - y) * curDT;
+      const f = st.center;
+      const fg = rowAt(fgRows, t);
+      if (fg && covers(fg, f)) {
+        return { kind: 'fg', span: +fg.span.toFixed(1), age: Date.now() - fg.t, dim: +rowDim(fg, st.span).toFixed(2) };
+      }
+      const fine = stripPick(t, f);
+      if (fine) {
+        return { kind: 'strip', span: +fine.span.toFixed(1), age: Date.now() - fine.t, dim: +rowDim(fine, st.span).toFixed(2) };
+      }
+      const bg = rowAt(bgRows, t);
+      if (bg && covers(bg, f)) {
+        return { kind: 'bg', span: +bg.span.toFixed(1), age: Date.now() - bg.t, dim: +rowDim(bg, st.span).toFixed(2) };
+      }
+      return { kind: 'none' };
+    },
+    get fgSpans() {
+      const st = state();
+      if (!st) return null;
+      const map = {};
+      for (const r of fgRows) {
+        const k = Math.round(r.span);
+        map[k] = (map[k] || 0) + 1;
+      }
+      return { view: +st.span.toFixed(1), map };
+    },
     get axisDebug() { return axisDrag ? { span: axisDrag.span, width: axisDrag.width, hit: axisDrag.hit, raw0: axisDrag.raw0 } : null; },
   };
 
